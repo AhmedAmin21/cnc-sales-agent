@@ -280,6 +280,26 @@
       background: rgba(0, 0, 0, 0.18);
       border-radius: 4px;
     }
+    .dry-run-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      user-select: none;
+      background: rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      color: #ffffff;
+    }
+    .dry-run-toggle.live-mode {
+      background: #dc2626;
+      border-color: #fca5a5;
+      color: #ffffff;
+    }
+    .dry-run-toggle input { cursor: pointer; accent-color: #25d366; }
 
     .chat-messages {
       flex: 1;
@@ -545,6 +565,10 @@
           <button class="wa-btn" onclick="resetChat()">محادثة جديدة (Reset)</button>
           <button class="wa-btn" onclick="exportChat('json')" title="Download full chat + trace metrics as JSON">⬇ JSON</button>
           <button class="wa-btn" onclick="exportChat('md')" title="Download readable chat + metrics report as Markdown">⬇ MD</button>
+          <label class="dry-run-toggle" id="dryRunLabel" title="Checked = Safe Dry Run (no ERPNext write). Unchecked = Creates REAL Draft Quotation (docstatus=0) in ERPNext.">
+            <input type="checkbox" id="dryRunToggle" checked onchange="onDryRunChanged()" />
+            <span id="dryRunText">Dry Run ERP</span>
+          </label>
           <select class="wa-select" id="quickPrompts" onchange="applyQuickPrompt(this)">
             <option value="">⚡ Quick Test Prompts...</option>
             <option value="عايز بنطة للألومنيوم 1 ريشة 3 مم 4 مم 6 مم">Aluminum 1F 3/4/6 mm</option>
@@ -659,6 +683,30 @@
         `Session: $${cumulativeCost.toFixed(4)} · ${cumulativeTokens} tok`;
     }
     updateSessionUI();
+
+    function onDryRunChanged() {
+      const checked = document.getElementById("dryRunToggle").checked;
+      const lbl = document.getElementById("dryRunLabel");
+      const txt = document.getElementById("dryRunText");
+      lbl.classList.toggle("live-mode", !checked);
+      txt.textContent = checked ? "Dry Run ERP" : "LIVE ERP Draft";
+      showToast(checked ? "Dry Run ON (safe — no ERPNext writes)" : "LIVE ERP Draft ON (creates Draft docstatus=0 in ERPNext)");
+    }
+
+    (async function syncHealthDefaults() {
+      try {
+        const res = await fetch("/health");
+        if (res.ok) {
+          const h = await res.json();
+          if (typeof h.dry_run_erp_writes === "boolean") {
+            const cb = document.getElementById("dryRunToggle");
+            cb.checked = h.dry_run_erp_writes;
+            document.getElementById("dryRunLabel").classList.toggle("live-mode", !cb.checked);
+            document.getElementById("dryRunText").textContent = cb.checked ? "Dry Run ERP" : "LIVE ERP Draft";
+          }
+        }
+      } catch (_) {}
+    })();
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -790,7 +838,11 @@
         const res = await fetch("/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ session_id: sessionId, message: text }),
+          body: JSON.stringify({
+            session_id: sessionId,
+            message: text,
+            dry_run_erp_writes: document.getElementById("dryRunToggle").checked,
+          }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
