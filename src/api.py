@@ -42,6 +42,7 @@ app = FastAPI(
 class ChatRequest(BaseModel):
     session_id: str = Field(default="default", min_length=1, max_length=128)
     message: str = Field(..., min_length=1, max_length=4000)
+    dry_run_erp_writes: Optional[bool] = None
 
 
 class EvalFailureRequest(BaseModel):
@@ -77,6 +78,7 @@ def health() -> Dict[str, Any]:
     return {
         "status": "ok",
         "erp_configured": eng.erp.is_configured(),
+        "dry_run_erp_writes": eng.erp.settings.dry_run_erp_writes,
         "llm_provider": eng.reader.settings.llm_provider,
         "llm_model": eng.reader.settings.active_model,
     }
@@ -90,6 +92,7 @@ def chat(req: ChatRequest) -> TurnResponse:
         session_id=req.session_id.strip(),
         persist_session=True,
         log_telemetry=True,
+        dry_run_erp_writes=req.dry_run_erp_writes,
     )
     return resp
 

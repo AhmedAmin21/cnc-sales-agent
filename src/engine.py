@@ -49,6 +49,66 @@ from src.telemetry import TelemetryStore
 ARABIC_TO_LATIN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
 NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
 
+ARABIC_NUMBER_WORDS: Dict[str, float] = {
+    "واحد": 1.0,
+    "واحدة": 1.0,
+    "واحده": 1.0,
+    "اتنين": 2.0,
+    "اثنين": 2.0,
+    "تلاتة": 3.0,
+    "تلاته": 3.0,
+    "ثلاثة": 3.0,
+    "ثلاثه": 3.0,
+    "أربعة": 4.0,
+    "اربعة": 4.0,
+    "اربعه": 4.0,
+    "أربعه": 4.0,
+    "خمسة": 5.0,
+    "خمسه": 5.0,
+    "ستة": 6.0,
+    "سته": 6.0,
+    "سبعة": 7.0,
+    "سبعه": 7.0,
+    "تمانية": 8.0,
+    "تمانيه": 8.0,
+    "ثمانية": 8.0,
+    "ثمانيه": 8.0,
+    "تسعة": 9.0,
+    "تسعه": 9.0,
+    "عشرة": 10.0,
+    "عشره": 10.0,
+    "دستة": 12.0,
+    "دسته": 12.0,
+}
+
+BARE_AFFIRMATIVES: Set[str] = {
+    "ايوا",
+    "أيوا",
+    "ايوه",
+    "أيوه",
+    "تمام",
+    "أكد",
+    "اكد",
+    "موافق",
+    "أكيد",
+    "اكيد",
+    "ماشي",
+    "اوك",
+    "نعم",
+    "yes",
+    "ok",
+}
+
+EXPLICIT_SKU_KEYWORDS = (
+    "كود البنطة",
+    "كود البنطه",
+    "كود الصنف",
+    "الكود",
+    "كودها",
+    "كوده",
+    "sku",
+)
+
 ACCESSORY_FAMILIES = {"COLLET", "NUT", "SPANNER", "EXT_HOLDER", "BRUSH"}
 SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
@@ -188,6 +248,12 @@ def _extract_allowed_numbers(
         allowed.add(6.35)
     if "تمن بوصة" in joined_norm or "ثمن بوصة" in joined_norm:
         allowed.add(3.175)
+
+    # Egyptian Arabic spelled-out number words (e.g., "هاخد اتنين من طول 80" -> 2.0)
+    word_tokens = re.findall(r"[^\s\.,،؟?!:;\(\)\[\]\-]+", joined_norm)
+    for wtok in word_tokens:
+        if wtok in ARABIC_NUMBER_WORDS:
+            allowed.add(ARABIC_NUMBER_WORDS[wtok])
 
     if state and state.confirmed_specs:
         cs = state.confirmed_specs
@@ -941,6 +1007,33 @@ def _build_company_fast_path(
     return None
 
 
+def _is_bare_affirmative(message: str) -> bool:
+    """True ONLY when customer message is a short bare affirmative (e.g. 'ايوا', 'تمام', 'موافق')."""
+    cleaned = re.sub(r"[\s\.,،؟?!:;\-\(\)\[\]\"']+", " ", (message or "").strip().lower()).strip()
+    if not cleaned:
+        return False
+    tokens = cleaned.split()
+    return len(tokens) <= 2 and all(t in BARE_AFFIRMATIVES for t in tokens)
+
+
+def _is_explicit_sku_request(message: str) -> bool:
+    """True ONLY when customer explicitly asks for the item code / SKU."""
+    low = (message or "").strip().lower()
+    return any(kw in low for kw in EXPLICIT_SKU_KEYWORDS)
+
+
+def _has_new_customer_info(reader_ci: Optional[CustomerInfo], state_ci: CustomerInfo) -> bool:
+    """True ONLY if Reader extracted new/changed customer info not already stored in SessionState."""
+    if not reader_ci:
+        return False
+    for fld in ("full_name", "phone", "address"):
+        new_v = (getattr(reader_ci, fld, None) or "").strip()
+        old_v = (getattr(state_ci, fld, None) or "").strip()
+        if new_v and new_v != old_v:
+            return True
+    return False
+
+
 def _resolve_secondary_answers(secondary_intents: Sequence[str]) -> List[str]:
     """Answer secondary questions (e.g., 'هتوصل امتى') honestly from company_facts.yaml."""
     if not secondary_intents:
@@ -1165,11 +1258,52 @@ class CoreEngine:
             cur_state,
         )
 
+    def _handle_explicit_sku_request(self, state: SessionState) -> Optional[DialogDecision]:
+        """
+        Fix #3: Fast-Path for explicit SKU request ("ممكن كود البنطة").
+        Returns exact verified item_code + item_name from last_created_quotation,
+        last_resolved_product, quotation_cart, or displayed_products.
+        """
+        entries: List[Tuple[str, str, str]] = []  # (sku, item_name, label_ar)
+        if state.last_created_quotation and state.last_created_quotation.get("items"):
+            for it in state.last_created_quotation["items"]:
+                entries.append((str(it["sku"]), str(it["item_name"]), str(it.get("label_ar") or "")))
+        elif state.last_resolved_product:
+            p = state.last_resolved_product
+            entries.append((p.sku, p.item_name, p.family_name_ar))
+        elif state.quotation_cart:
+            for it in state.quotation_cart:
+                entries.append((it.sku, it.item_name, it.label_ar))
+        elif state.displayed_products:
+            src = state.displayed_products[:1] if len(state.displayed_products) == 1 else state.displayed_products[:3]
+            for p in src:
+                entries.append((p.sku, p.item_name, p.family_name_ar))
+
+        if not entries:
+            return None
+
+        lines: List[str] = []
+        v_skus: List[str] = []
+        for sku, item_name, lbl in entries:
+            v_skus.append(sku)
+            prefix = f"{lbl} — " if lbl else ""
+            lines.append(f"- {prefix}كود الصنف: `{sku}` ({item_name})")
+
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="explicit_sku_request_fast_path",
+            fast_path=True,
+            fast_path_bubbles=["\n".join(lines) + "\nتحب أساعدك في حاجة تانية؟"],
+            verified_skus=v_skus,
+        )
+
     def _handle_quotation_workflow(
         self,
+        message: str,
         guarded_out: ReaderOutput,
         state: SessionState,
         secondary_answers: List[str],
+        dry_run_erp_writes: Optional[bool] = None,
     ) -> DialogDecision:
         """
         Phase 4 Controlled Draft Quotation Workflow (100% deterministic Python totals & ERP writes):
@@ -1178,11 +1312,11 @@ class CoreEngine:
         - Shows concise Draft Summary + Python grand total + secondary answers + explicit confirmation ask
         - Creates ERPNext Draft ONLY (docstatus = 0) AFTER explicit confirmation with SessionState idempotency
         """
-        # 1. Idempotency Guard: if Draft was already created in this session and customer repeats confirmation
-        if state.created_quotation_id and (
-            guarded_out.affirms_previous or guarded_out.intent == "quotation_request"
-        ):
-            grand = round(sum(c.line_total for c in state.quotation_cart), 2)
+        # 1. Idempotency Guard: ONLY when post_quotation & bare affirmative right after creation!
+        if state.created_quotation_id and state.commercial_stage == "post_quotation" and _is_bare_affirmative(message):
+            last_q = state.last_created_quotation or {}
+            grand = float(last_q.get("grand_total_egp") or 0.0)
+            q_items = last_q.get("items") or []
             extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
             return DialogDecision(
                 action="fast_path_reply",
@@ -1191,8 +1325,8 @@ class CoreEngine:
                 fast_path_bubbles=[
                     f"عرض السعر اتسجل فعلاً برقم *{state.created_quotation_id}* (مسودة) بإجمالي {_fmt_num(grand)} ج.م.{extra}\nفريق المبيعات هيتواصل معاك للتأكيد والشحن."
                 ],
-                verified_prices=[c.unit_price for c in state.quotation_cart] + [grand],
-                verified_skus=[c.sku for c in state.quotation_cart],
+                verified_prices=[float(it.get("unit_price") or 0.0) for it in q_items] + [grand],
+                verified_skus=[str(it.get("sku")) for it in q_items if it.get("sku")],
                 secondary_answers_ar=secondary_answers,
                 quotation_draft_result={
                     "quotation_id": state.created_quotation_id,
@@ -1264,6 +1398,7 @@ class CoreEngine:
             res = self.erp.create_draft_quotation(
                 cart=state.quotation_cart,
                 customer=state.customer_info,
+                dry_run=dry_run_erp_writes,
             )
             if res.get("erp_error"):
                 return DialogDecision(
@@ -1279,7 +1414,16 @@ class CoreEngine:
             q_id = res["quotation_id"]
             state.created_quotation_id = q_id
             state.pending_quotation_confirmation = False
-            state.commercial_stage = "payment"
+            state.last_created_quotation = {
+                "quotation_id": q_id,
+                "grand_total_egp": grand_total,
+                "items": [c.model_dump() for c in state.quotation_cart],
+                "customer_info": state.customer_info.model_dump(exclude_none=True),
+            }
+            state.quotation_cart = []
+            state.last_resolved_product = None
+            state.last_confirmed_qty = None
+            state.commercial_stage = "post_quotation"
             dry_tag = " (تجريبي)" if res.get("dry_run") else ""
             extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
             return DialogDecision(
@@ -1362,6 +1506,8 @@ class CoreEngine:
         message: str,
         guarded_out: ReaderOutput,
         state: SessionState,
+        *,
+        dry_run_erp_writes: Optional[bool] = None,
     ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
         """Deterministic Stage-2 Dialog Decision Engine (Zero LLM)."""
         secondary_answers = _resolve_secondary_answers(guarded_out.secondary_intents)
@@ -1411,25 +1557,44 @@ class CoreEngine:
                 0.0,
             )
 
-        # 3. Phase 4 Controlled Draft Quotation Workflow (check BEFORE company_info/chitchat when in quotation flow!)
-        has_cust_info = bool(
-            guarded_out.customer_info
-            and (
-                guarded_out.customer_info.full_name
-                or guarded_out.customer_info.phone
-                or guarded_out.customer_info.address
+        # 2b. Fix #3: Explicit SKU request Fast-Path ("ممكن كود البنطة") — runs BEFORE quotation/new search
+        if _is_explicit_sku_request(message):
+            sku_dec = self._handle_explicit_sku_request(state)
+            if sku_dec is not None:
+                return sku_dec, [], None, 0.0
+
+        # 3. Phase 4 Controlled Draft Quotation Workflow (Fix #1: NEVER hijack unrelated product/SKU questions!)
+        bare_yes = _is_bare_affirmative(message)
+        if state.commercial_stage == "post_quotation" and state.created_quotation_id and bare_yes:
+            dec = self._handle_quotation_workflow(
+                message, guarded_out, state, secondary_answers, dry_run_erp_writes=dry_run_erp_writes
             )
+            return dec, [], None, 0.0
+
+        is_unrelated_product_or_info = guarded_out.intent in (
+            "direct_product",
+            "product_followup",
+            "recommendation_incomplete",
+            "recommendation_confused",
+            "troubleshooting",
+            "company_info",
+        )
+        has_new_cust = (not is_unrelated_product_or_info) and _has_new_customer_info(
+            guarded_out.customer_info, state.customer_info
         )
         affirming_quote = bool(
-            guarded_out.affirms_previous
+            (guarded_out.affirms_previous or bare_yes)
+            and not is_unrelated_product_or_info
             and (
                 state.pending_quotation_confirmation
                 or state.commercial_stage == "quotation_draft"
                 or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
             )
         )
-        if guarded_out.intent == "quotation_request" or has_cust_info or affirming_quote:
-            dec = self._handle_quotation_workflow(guarded_out, state, secondary_answers)
+        if (guarded_out.intent == "quotation_request" and not is_unrelated_product_or_info) or has_new_cust or affirming_quote:
+            dec = self._handle_quotation_workflow(
+                message, guarded_out, state, secondary_answers, dry_run_erp_writes=dry_run_erp_writes
+            )
             return dec, [], None, 0.0
 
         # 4. Company info & commercial guards (Fast-Path)
@@ -1781,6 +1946,7 @@ class CoreEngine:
         state: Optional[SessionState] = None,
         persist_session: bool = True,
         log_telemetry: bool = True,
+        dry_run_erp_writes: Optional[bool] = None,
     ) -> Tuple[TurnResponse, SessionState]:
         """Full 3-Stage Phase 2 Turn Pipeline: Reader -> Guard/Engine -> Writer/Scoped Guard -> SQLite Telemetry."""
         t_total = time.perf_counter()
@@ -1816,7 +1982,7 @@ class CoreEngine:
 
         # Stage 2: Dialog Decision (Resolver + Matcher + Live ERPNext + Smart Grouping + Fast-Path)
         decision, groups, erp_error, erp_ms = self.build_dialog_decision(
-            message, guarded_out, cur_state
+            message, guarded_out, cur_state, dry_run_erp_writes=dry_run_erp_writes
         )
 
         # Stage 3: Writer + Scoped Guard (skipped when deterministic Fast-Path handles it!)

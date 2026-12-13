@@ -25,7 +25,7 @@ SortPreferenceLiteral = Literal[
     "longest_cel", "largest_ced", "cheapest", "smallest_ced"
 ]
 
-CommercialStageLiteral = Literal["inquiry", "quotation_draft", "payment"]
+CommercialStageLiteral = Literal["inquiry", "quotation_draft", "payment", "post_quotation"]
 
 OperationLiteral = Literal[
     "cutting",
@@ -194,6 +194,7 @@ class SessionState(BaseModel):
     customer_info: CustomerInfo = Field(default_factory=CustomerInfo)
     pending_quotation_confirmation: bool = False
     created_quotation_id: Optional[str] = None
+    last_created_quotation: Optional[Dict[str, Any]] = None
     commercial_stage: CommercialStageLiteral = "inquiry"
     recent_turns: List[Dict[str, str]] = Field(default_factory=list)
 
