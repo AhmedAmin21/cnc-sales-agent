@@ -1,0 +1,20 @@
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Local telemetry, exports & runtime artifacts
+data/*.sqlite3
+data/*.db
+data/exports/
+evals/results/
+legacy_assets/
+*.log

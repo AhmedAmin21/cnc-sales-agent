@@ -1,0 +1,51 @@
+# CNC Leaders Sales Agent — Confirmed Business & ERPNext Policies
+# Status: Phase 0 baseline (approved by Ahmed)
+version: "1.0"
+updated_at: "2026-12-13"
+
+erpnext:
+  price_list: "سعر البيع القطاعي بالجنية"
+  currency: "EGP"
+  currency_label_ar: "ج.م"
+  stock_policy:
+    mode: "total_unreserved_all_warehouses"
+    formula: "sum(max(0, actual_qty - reserved_qty)) across all active Bin rows"
+    hide_zero_stock_in_recommendations: true
+    zero_stock_direct_ask_behavior: "state_unavailable_currently_and_offer_available_alternative"
+    zero_stock_message_hint_ar: "للأسف المقاس ده مش متوفر في المخزن حالياً"
+  writes:
+    allow_autonomous_quotation_submit: false
+    quotation_mode: "draft_only_after_explicit_customer_confirmation"
+
+catalog_rules:
+  source_of_truth: "item_name"
+  double_ended_bits:
+    is_bundle: false
+    is_double_ended: true
+    display_note_ar: "بنطة برأسين (رأسين بمقاسين/شكلين مختلفين)"
+    exclude_from_single_end_default_list_unless_requested_or_exact_match: true
+
+commercial_guards:
+  allow_discounts_without_approval: false
+  allow_delivery_date_promises: false
+  show_payment_details_only_at_stage: "payment"
+
+company_facts:
+  source_file: "data/company_facts.yaml"
+  location:
+    status: "verified"
+    value_ar: "دمياط، الشارع الحربي، من أول الشارع من ناحية طريق عزبة البرج، أمام محمصة الطاهرة."
+  working_hours:
+    status: "verified"
+    value_ar: "من 10 الصبح لـ 7 بالليل (وفي رمضان المواعيد بتتغير والمبيعات بتأكدها)."
+  shipping:
+    status: "verified_policy_variable_rates"
+    governorates_and_rates: null
+    estimated_delivery_window: "الموقف نفس اليوم / شركة الشحن يوم ليومين"
+    fallback_message_ar: "تكلفة الشحن بتتحدد حسب الوزن والمحافظة وفريق المبيعات بيأكدها معاك وقت تأكيد الأوردر."
+  resharpening:
+    status: "verified_policy_variable_pricing"
+    available: true
+    supported_tool_types: ["كربيد", "صلب"]
+    pricing_and_turnaround: null
+    fallback_message_ar: "بنسن البنط الكربيد والصلب في المصنع. ابعت صور البنط ونوعها ومقاساتها وفريق المبيعات يأكدلك السعر والميعاد."

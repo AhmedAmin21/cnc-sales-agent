@@ -1,0 +1,61 @@
+# CNC Leaders (الرواد) — Verified Company Facts & Services
+# Source of truth: legacy_assets/5_company_facts/company_services_current.md (approved by Ahmed)
+version: "1.0"
+updated_at: "2026-12-13"
+
+company:
+  name_ar: "الرواد (CNC Leaders)"
+  city_ar: "دمياط"
+  address_ar: "دمياط، الشارع الحربي، من أول الشارع من ناحية طريق عزبة البرج، أمام محمصة الطاهرة."
+  working_hours_ar: "من 10 الصبح لـ 7 بالليل (وفي رمضان المواعيد بتتغير وفريق المبيعات بيأكدها)."
+  approved_phones:
+    - "+20 128 322 9286"
+    - "+20 100 526 2794"
+    - "+20 111 491 8780"
+
+shipping:
+  available_all_governorates: true
+  methods:
+    - name_ar: "الموقف"
+      speed_ar: "أسرع وبيوصل في نفس اليوم، وفريق المبيعات بيبعتلك رقم السواق ونمرة العربية."
+    - name_ar: "شركة الشحن"
+      speed_ar: "بتوصل تاني يوم (أو خلال يوم ليومين حسب المحافظة)."
+    - name_ar: "توصيل داخل دمياط / مندوب مستعجل"
+      speed_ar: "متاح توصيل داخل دمياط ومندوب مستعجل."
+  cutoff_rules_ar: "لو التحويل وصل قبل حوالي 5 العصر الشحنة بتطلع في نفس اليوم (وقبل يوم الأجازة قبل 2 الضهر)، ومفيش شحن يوم الأجازة."
+  cost_policy_ar: "تكلفة الشحن بتتحدد حسب الوزن والمحافظة، وفريق المبيعات بيأكدها معاك — ممنوع نقول رقم شحن من عندنا."
+  never_quote_shipping_price: true
+  never_promise_exact_delivery_date: true
+
+payment:
+  when_required_ar: "الدفع قبل الشحن."
+  methods_ar:
+    - "إنستا باي (InstaPay)"
+    - "فودافون كاش (Vodafone Cash)"
+    - "اتصالات كاش (Etisalat Cash)"
+  wallet_fee_note_ar: "التحويل على المحفظة عليه رسوم 1%."
+  invoice_required_fields_ar:
+    - "الاسم بالكامل"
+    - "العنوان بالتفصيل"
+  transfer_number_policy: "ONLY disclose transfer/wallet numbers when commercial_stage == 'payment' (customer agreed on order or explicitly asks where to transfer for a confirmed order)."
+
+services:
+  resharpening:
+    available: true
+    summary_ar: "بنسن البنط الكربيد والصلب في المصنع، وتكلفته أوفر من الجديد."
+    required_from_customer_ar: "ابعتلنا صور البنط ونوعها ومقاساتها، وفريق المبيعات يأكدلك السعر والميعاد."
+  custom_manufacturing:
+    available: true
+    summary_ar: "بنصنّع بنط مخصوص من عمود حسب القطر والكعب والطول المطلوب."
+    lead_time_note_ar: "بتاخد تقريباً من أسبوع لأسبوعين، وفريق المبيعات بيأكد الميعاد والتكلفة."
+  bit_shortening:
+    available: true
+    summary_ar: "متاح خدمة تقصير البنطة."
+  catalog_pdf:
+    summary_ar: "فريق المبيعات بيبعت الكتالوجات كاملة."
+
+out_of_catalog:
+  not_sold_ar:
+    - "قطع غيار مكن الـ CNC زي الحساسات (Limit switches / sensors)"
+    - "طلمبات المية (Water pumps)"
+  policy_ar: "مبنبعش قطع غيار المكن زي الحساسات أو طلمبات المية — تخصصنا بنط وأدوات القطع والكولتات ومستلزماتها."

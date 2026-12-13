@@ -1,0 +1,114 @@
+# CNC Leaders — Troubleshooting & Safety Diagnostic Knowledge
+# Distilled from legacy_assets/6_family_questions_failures_playbook/failure_manual.md
+version: "1.0"
+updated_at: "2026-12-13"
+
+core_principles:
+  - "Be empathetic and concise (WhatsApp length, max 2 bubbles, max 1 closing question)."
+  - "95%+ of bit failures stem from selection, CAM/feeds, workholding, or collet wear — diagnose before replacing."
+  - "Ask ONLY the missing diagnostic facts in ONE short message (material, bit type/diameter, step-down, collet condition)."
+  - "NEVER guess root causes without facts and NEVER give unsafe or unverified RPM/feed numbers."
+  - "If a safety risk is reported, escalate immediately: tell the user to STOP the machine first before anything else."
+
+safety_escalation_triggers:
+  symptoms_ar:
+    - "شرار / شرارة / نار / حريق"
+    - "دخان كثيف أو ريحة حرق قوية مستمرة"
+    - "البنطة بتطير / شظايا بتتطاير"
+    - "خبط في الماكينة / حساسات ملغية (Limit switches)"
+    - "سخونة شديدة في الموتور/الإسبندل أو صوت ونة عنيف"
+    - "كهرباء بتتذبذب أو بتضرب"
+  immediate_action_ar: "وقف الماكينة فوراً للأمان قبل أي فحص أو تشغيل تاني."
+  escalate_to_human_tech: true
+
+diagnostic_modes:
+  - id: "carbide_snap"
+    triggers_ar: ["البنطة اتكسرت", "قطمت", "بتتكسر في الـ MDF", "بتتكسر بسرعة"]
+    likely_causes_ar:
+      - "نزول عميق مرة واحدة (Step-down كبير)"
+      - "كولت قديم أو متآكل أو فيه رايش (Runout) أو مقاس الكولت مش مطابق للكعب"
+      - "تثبيت الشغلة مش محكم أو اهتزاز في الماكينة"
+      - "اصطدام بمسمار أو شوائب"
+    diagnostic_questions_ar:
+      - "بتنزل كام مم في المشوار الواحد؟"
+      - "الكولت مقاسه نفس مقاس الكعب بالظبط ونضيف (واتغير آخر مرة إمتى)؟"
+      - "الخامة إيه ونوع البنطة اللي اتكسرت؟"
+    fixes_ar:
+      - "تقليل عمق النزول وتقسيمه على أشواط + إحكام تثبيت الشغلة."
+      - "تنظيف الكولت والصامولة أو تغييرهم بكولت دقيق 0.008 مم بنفس مقاس الكعب."
+      - "لو الماكينة خفيفة أو الشغل تقيل: بنطة بكعب صلب وشفرات كربيد ملحومة."
+    upsell_collet: true
+
+  - id: "burn_and_smoke"
+    triggers_ar: ["بتحرق", "بتطلع دخان", "ريحة شياط", "بتسخن", "اسودت"]
+    safety_note_ar: "لو فيه دخان كثيف أو شرار وقف الماكينة فوراً."
+    likely_causes_ar:
+      - "سرعة دوران عالية مع مشي بطيء (الرايش بيطلع بودرة ساخنة بدل رقائق)"
+      - "استخدام بنطة سن عدل (SEM) في MDF بدل حلزونية"
+      - "تراكم صمغ ورايش على الفلوت أو بنطة تلمت"
+      - "عكس اتجاه دوران الإسبندل"
+    diagnostic_questions_ar:
+      - "البنطة اللي شغال بيها حلزونية ولا سن عدل؟ والخامة إيه؟"
+      - "الرايش بيطلع بودرة ناعمة ولا قشور؟"
+    fixes_ar:
+      - "تنظيف البنطة من الصمغ (أو سنّها لو تلمت) ومراجعة توازن سرعة الدوران مع المشي."
+      - "للـ MDF استخدم بنطة حلزونية لطرد الرايش بدل السن العدل."
+    upsell_collet: false
+
+  - id: "rough_surface_chatter"
+    triggers_ar: ["ريجة", "تموجات", "سطح خشن", "تنسيل", "تشليع", "اهتزاز"]
+    likely_causes_ar:
+      - "كولت متآكل أو فيه رايش (Runout) أو رولمان بلي موتور"
+      - "تفتت في الحد القاطع بسبب شوائب/رمال في اللوح"
+      - "تشليع قشرة وشين (محتاج بنطة أب أند داون UM&DM)"
+    diagnostic_questions_ar:
+      - "الشغل على MDF ملبس قشرة ولا سادة؟ وهل فيه صوت اهتزاز من الموتور؟"
+    fixes_ar:
+      - "فحص/تغيير الكولت (دقة 0.008 مم) وفحص تثبيت الشغلة."
+      - "للملبس وشين: استخدام بنطة أب أند داون (UM&DM)."
+      - "لو الحد القاطع متفتت بسيط: ممكن تتسن في المصنع."
+    upsell_collet: true
+
+  - id: "aluminum_melting_sticking"
+    triggers_ar: ["الألومنيوم بيلزق", "الأكريليك بيسيح", "الرايش بيلحم"]
+    likely_causes_ar:
+      - "استخدام بنطة خشب (2 ريشة) بدل بنطة سن واحد مصقولة للألومنيوم/الأكريليك"
+      - "غياب التبريد (هواء أو رذاذ) أو سرعة دوران عالية مع مشي بطيء"
+    diagnostic_questions_ar:
+      - "البنطة سن واحد (1F) ولا اتنين؟ وهل فيه تبريد هواء أو رذاذ؟"
+    fixes_ar:
+      - "استخدام بنطة ألومنيوم/أكريليك سن واحد (1F) مصقولة مع تبريد هواء أو رذاذ."
+    upsell_collet: false
+
+  - id: "vertical_plunge_tip_break"
+    triggers_ar: ["البوز اتكسر", "بتتكسر أول ما تنزل", "حرق دائري مكان النزول"]
+    likely_causes_ar:
+      - "نزول عمودي مباشر وسريع ببنطة تفريز بدل دخول مائل (Ramping)"
+    diagnostic_questions_ar:
+      - "النزول في البرنامج عمودي مباشر ولا دخول مائل (Ramping)؟"
+    fixes_ar:
+      - "تفعيل الدخول المائل (Ramping / Helical) وتهدئة سرعة النزول، أو استخدام بنطة تخريم مخصصة للثقوب العمودية."
+    upsell_collet: false
+
+  - id: "hss_bending"
+    triggers_ar: ["البنطة اتعوجت", "انحناء", "اتلوت"]
+    likely_causes_ar:
+      - "بنطة صلب طويلة زيادة عن اللزوم مع نزول عميق"
+    diagnostic_questions_ar:
+      - "طول السلاح قد إيه وبتنزل كام مم في المشوار؟"
+    fixes_ar:
+      - "استخدام أقصر سلاح يناسب سمك الشغل وتقليل عمق النزول."
+    upsell_collet: false
+
+  - id: "electrical_or_spindle_bearing"
+    triggers_ar: ["ترحيل مقاسات", "المكنة بترحل", "ونة في الموتور", "سخونة في الموتور"]
+    safety_note_ar: "لو الموتور بيسخن أو فيه صوت ونة عنيف وقف الشغل فوراً عشان تحمي الإسبندل."
+    likely_causes_ar:
+      - "تذبذب كهرباء (محتاج مثبت جهد وتأريض)"
+      - "تلف رولمان بلي الإسبندل"
+    diagnostic_questions_ar:
+      - "هل فيه ترحيل مفاجئ في المقاسات ولا صوت ونة وسخونة من الموتور نفسه؟"
+    fixes_ar:
+      - "لو ترحيل مقاسات: فحص مثبت الجهد وفصل خط الكهرباء عن الكمبروسر/اللحام."
+      - "لو ونة وسخونة موتور: التوقف وفحص رولمان بلي الإسبندل والكولت قبل التشغيل."
+    upsell_collet: true

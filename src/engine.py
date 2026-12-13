@@ -1,0 +1,2061 @@
+"""
+Stage 2: Deterministic Python Engine (Zero LLM).
+
+Phase 2 Complete Engine:
+1. Number & Unit Guard (strips hallucinated numbers, normalizes cm->mm, tracks provenance)
+2. Explicit SessionState management (topic-switch preservation, pending_question binding)
+3. Reference Resolver (resolves displayed_products follow-ups BEFORE new catalog search;
+   forces "أنهي واحدة؟" clarification on ambiguous "هات 2")
+4. Soft Catalog Matcher over data/catalog_clean.json (733 SKUs):
+   - Application-safe out-of-stock fallbacks (never substitutes ALEM/ALV/M&G_TOOL for wood/carving)
+   - Excludes 12 double-ended bits unless explicitly requested
+   - Multi-item arrays preserved independently
+5. Live ERPNext Enrichment + Stock Shortfall Detection (0 < stock < requested_qty)
+6. Smart Variant Grouping + Code-Enforced Dialog Rules + Fast-Path
+7. Full 3-Stage turn orchestration with Stage-3 Writer, Scoped Guard, and SQLite Telemetry
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+import yaml
+
+from src.config import DATA_DIR
+from src.erp_client import ERPNextReadOnlyClient
+from src.reader import AIReader
+from src.schemas import (
+    CandidateItem,
+    CartItem,
+    CustomerInfo,
+    DialogDecision,
+    DisplayedProduct,
+    GroupedVariantLine,
+    ImageAttachment,
+    ItemMatchGroup,
+    LLMUsage,
+    MatchResult,
+    ReaderOutput,
+    RequestedItemSpec,
+    SessionState,
+    TurnResponse,
+)
+from src.telemetry import TelemetryStore
+
+ARABIC_TO_LATIN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
+NUMBER_TOKEN_RE = re.compile(r"\d+(?:\.\d+)?")
+
+ACCESSORY_FAMILIES = {"COLLET", "NUT", "SPANNER", "EXT_HOLDER", "BRUSH"}
+SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
+ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
+STONE_WORKPIECES = {"marble_granite"}
+
+SAFETY_TRIGGER_KEYWORDS = (
+    "شرار",
+    "شرارة",
+    "نار",
+    "حريق",
+    "دخان كثيف",
+    "بتطير",
+    "شظايا",
+    "سخونة شديدة في الموتور",
+    "ونة عنيف",
+    "الموتور بيسخن",
+    "كهرباء بتضرب",
+)
+
+FAMILY_COMPATIBILITY: Dict[str, Set[str]] = {
+    "EM": {"EM", "FEM", "SEM", "REM"},
+    "FEM": {"FEM", "EM", "TFEM"},
+    "SEM": {"SEM", "SEMT", "RSEM"},
+    "REM": {"REM", "RSEM", "RBN"},
+    "BN": {"BN", "TBN", "FBN", "RBN", "RE"},
+    "TBN": {"TBN", "RE", "BN", "TEM"},
+    "RE": {"RE", "TBN", "FBN", "BN"},
+    "ALEM": {"ALEM"},
+    "ALV": {"ALV", "V"},
+    "V": {"V", "ALV"},
+    "BB": {"BB", "PROFILE"},
+    "PROFILE": {"PROFILE", "BB"},
+    "SBN": {"SBN", "BN"},
+    "DRILL": {"DRILL", "HB"},
+    "HB": {"HB", "DRILL"},
+    "BEM": {"BEM"},
+    "M&G_TOOL": {"M&G_TOOL"},
+    "COLLET": {"COLLET"},
+    "NUT": {"NUT"},
+    "SPANNER": {"SPANNER"},
+    "EXT_HOLDER": {"EXT_HOLDER"},
+    "BRUSH": {"BRUSH"},
+}
+
+FAMILY_SHORT_AR: Dict[str, str] = {
+    "ALEM": "بنطة ألومنيوم/أكريليك",
+    "ALV": "بنطة كلادينج V",
+    "FEM": "بنطة قطع حلزونية",
+    "EM": "بنطة إندميل حلزونية",
+    "SEM": "بنطة قطع سن عدل",
+    "SEMT": "بنطة تفريغ سن عدل",
+    "REM": "بنطة تكسير مشرشرة",
+    "RSEM": "بنطة تكسير سن عدل",
+    "TBN": "بنطة بول نوز مسلوبة",
+    "BN": "بنطة بول نوز",
+    "RBN": "بنطة تكسير بول نوز",
+    "FBN": "بنطة تشطيب بول نوز",
+    "RE": "بنطة تنعيم 3D مسلوبة",
+    "V": "بنطة حرف V",
+    "BB": "بنطة ضهر حية",
+    "PROFILE": "بنطة حلية",
+    "SBN": "بنطة نص كورة",
+    "BEM": "بنطة مبرد",
+    "DRILL": "بنطة تخريم",
+    "HB": "بنطة مفصلات",
+    "M&G_TOOL": "بنطة رخام وجرانيت",
+    "COLLET": "كولت ER",
+    "NUT": "صامولة كولت",
+    "BRUSH": "فرشة تنظيف",
+    "EXT_HOLDER": "تطويلة",
+    "SPANNER": "مفتاح كولت",
+}
+
+
+@lru_cache(maxsize=1)
+def load_catalog() -> List[Dict[str, Any]]:
+    with (DATA_DIR / "catalog_clean.json").open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@lru_cache(maxsize=1)
+def load_company_facts() -> Dict[str, Any]:
+    with (DATA_DIR / "company_facts.yaml").open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+@lru_cache(maxsize=1)
+def load_troubleshooting() -> Dict[str, Any]:
+    with (DATA_DIR / "troubleshooting.yaml").open("r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def normalize_digits(text: str) -> str:
+    return text.translate(ARABIC_TO_LATIN_DIGITS)
+
+
+def _fmt_num(val: Optional[float]) -> str:
+    if val is None:
+        return ""
+    return str(int(val)) if abs(val - round(val)) < 1e-6 else f"{val:g}"
+
+
+def _material_label_ar(mat_code: str) -> str:
+    m = (mat_code or "").upper()
+    if m == "HSS":
+        return "صلب"
+    if m == "C":
+        return "كربيد"
+    if m in ("CW", "TCT"):
+        return "كربيد ملحوم"
+    return ""
+
+
+def _extract_allowed_numbers(
+    messages: Sequence[str],
+    state: Optional[SessionState] = None,
+) -> Tuple[Set[float], str]:
+    allowed: Set[float] = set()
+    joined_norm = ""
+    for msg in messages:
+        norm = normalize_digits(msg or "")
+        joined_norm += " " + norm
+        for tok in NUMBER_TOKEN_RE.findall(norm):
+            try:
+                val = float(tok)
+            except ValueError:
+                continue
+            allowed.add(round(val, 3))
+            if val <= 20.0:
+                allowed.add(round(val * 10.0, 3))
+            if abs(val - 12.0) < 1e-6:
+                allowed.add(12.7)
+
+    if "نص بوصة" in joined_norm or "نصف بوصة" in joined_norm:
+        allowed.add(12.7)
+    if "ربع بوصة" in joined_norm:
+        allowed.add(6.35)
+    if "تمن بوصة" in joined_norm or "ثمن بوصة" in joined_norm:
+        allowed.add(3.175)
+
+    if state and state.confirmed_specs:
+        cs = state.confirmed_specs
+        for fld in (
+            "ced_mm",
+            "shank_d_mm",
+            "cel_mm",
+            "oal_mm",
+            "flutes",
+            "angle_deg",
+            "board_thickness_mm",
+            "quantity",
+        ):
+            v = getattr(cs, fld, None)
+            if v is not None:
+                allowed.add(round(float(v), 3))
+
+    return allowed, joined_norm
+
+
+def apply_number_and_unit_guard(
+    reader_out: ReaderOutput,
+    customer_messages: Sequence[str],
+    state: Optional[SessionState] = None,
+) -> Tuple[ReaderOutput, List[Dict[str, Any]], List[str]]:
+    """
+    Deterministic Stage-2 Number & Unit Guard.
+    - Strips any numeric value not grounded in customer messages or SessionState.
+    - Normalizes cm -> mm OAL if <= 15.
+    - Preserves provenance (inferred NEVER overwrites explicit).
+    """
+    allowed_nums, _ = _extract_allowed_numbers(customer_messages, state=state)
+    stripped: List[Dict[str, Any]] = []
+    normalized: List[str] = []
+    guarded = reader_out.model_copy(deep=True)
+
+    if guarded.quantity is not None:
+        if round(float(guarded.quantity), 3) not in allowed_nums:
+            stripped.append({"scope": "top_level", "field": "quantity", "value": guarded.quantity})
+            guarded.quantity = None
+
+    numeric_fields = (
+        "ced_mm",
+        "shank_d_mm",
+        "cel_mm",
+        "oal_mm",
+        "flutes",
+        "angle_deg",
+        "board_thickness_mm",
+        "quantity",
+    )
+
+    ambiguous_vals: Set[float] = set()
+    for amb in guarded.ambiguous_numbers:
+        for v in amb.values:
+            ambiguous_vals.add(round(float(v), 3))
+            if v <= 20:
+                ambiguous_vals.add(round(float(v) * 10.0, 3))
+
+    for idx, item in enumerate(guarded.items):
+        if item.oal_mm is not None and 0 < item.oal_mm <= 15.0:
+            old = item.oal_mm
+            item.oal_mm = round(old * 10.0, 2)
+            normalized.append(f"item[{idx}].oal_mm: {old} cm -> {item.oal_mm} mm")
+
+        for fld in numeric_fields:
+            val = getattr(item, fld, None)
+            if val is None:
+                continue
+            src = item.field_sources.get(fld, "explicit")
+            if (
+                fld == "flutes"
+                and val == 1
+                and src == "inferred"
+                and item.workpiece in ALUMINUM_ACRYLIC_WORKPIECES
+            ):
+                continue
+            if (
+                fld in ("oal_mm", "cel_mm")
+                and round(float(val), 3) in ambiguous_vals
+                and guarded.ambiguous_numbers
+            ):
+                stripped.append(
+                    {"scope": f"item[{idx}]", "field": fld, "value": val, "reason": "ambiguous_number"}
+                )
+                setattr(item, fld, None)
+                item.field_sources.pop(fld, None)
+                continue
+            if round(float(val), 3) not in allowed_nums:
+                stripped.append(
+                    {"scope": f"item[{idx}]", "field": fld, "value": val, "reason": "not_in_customer_text"}
+                )
+                setattr(item, fld, None)
+                item.field_sources.pop(fld, None)
+
+        if item.quantity is None and guarded.quantity is not None and len(guarded.items) == 1:
+            item.set_with_provenance("quantity", guarded.quantity, "explicit")
+
+        # Merge prior confirmed specs without letting inferred overwrite explicit
+        if state and state.confirmed_specs and not guarded.topic_switch:
+            cs = state.confirmed_specs
+            for fld in (
+                "family_code",
+                "tool_material",
+                "workpiece",
+                "operation",
+                "face_finish",
+                "ced_mm",
+                "shank_d_mm",
+                "cel_mm",
+                "oal_mm",
+                "flutes",
+                "milling_direction",
+                "brand_or_alloy",
+                "board_thickness_mm",
+            ):
+                cur_val = getattr(item, fld, None)
+                cur_src = item.field_sources.get(fld)
+                prev_val = getattr(cs, fld, None)
+                prev_src = cs.field_sources.get(fld, "context")
+                if prev_val is not None:
+                    if cur_val is None:
+                        item.set_with_provenance(fld, prev_val, "context")
+                    elif cur_src == "inferred" and prev_src == "explicit":
+                        setattr(item, fld, prev_val)
+                        item.field_sources[fld] = "context"
+
+    return guarded, stripped, normalized
+
+
+def _extract_v_angle(item: Dict[str, Any]) -> Optional[float]:
+    if item.get("taper_angle_deg") is not None:
+        return float(item["taper_angle_deg"])
+    name = str(item.get("item_name") or "")
+    m = re.search(r"-V(\d+(?:\.\d+)?)", name)
+    if m:
+        return float(m.group(1))
+    m2 = re.search(r"-A(\d+(?:\.\d+)?)", name)
+    if m2:
+        return float(m2.group(1))
+    return None
+
+
+def _is_specialty_allowed(spec: RequestedItemSpec, fam: str) -> bool:
+    """
+    Phase 1 Trace Fix #1 — Application-Safe Fallbacks:
+    Never allow ALEM/ALV (aluminum/acrylic/cladding) or M&G_TOOL (marble/granite/glass)
+    when the customer did NOT request that application or family.
+    """
+    if fam not in SPECIALTY_NON_WOOD_FAMILIES:
+        return True
+    req_fam = (spec.family_code or "").upper()
+    req_wp = (spec.workpiece or "").lower()
+    if fam in ("ALEM", "ALV"):
+        return (req_fam in ("ALEM", "ALV")) or (req_wp in ALUMINUM_ACRYLIC_WORKPIECES)
+    if fam == "M&G_TOOL":
+        return (req_fam == "M&G_TOOL") or (req_wp in STONE_WORKPIECES)
+    return True
+
+
+class SoftCatalogMatcher:
+    """Structured soft-scoring matcher over data/catalog_clean.json (733 SKUs)."""
+
+    def __init__(self, catalog: Optional[List[Dict[str, Any]]] = None) -> None:
+        self.catalog = catalog if catalog is not None else load_catalog()
+
+    def score_item(self, spec: RequestedItemSpec, row: Dict[str, Any]) -> Tuple[float, List[str]]:
+        score = 0.0
+        reasons: List[str] = []
+
+        fam = str(row.get("family_code") or "")
+        mat = str(row.get("material_code") or "")
+        ced = row.get("ced_mm")
+        shank = row.get("shank_d_mm")
+        cel = row.get("cel_mm")
+        oal = row.get("oal_mm")
+        flutes = row.get("flutes")
+        direction = row.get("milling_direction")
+        brand = str(row.get("alloy_brand") or "")
+
+        if spec.exact_sku:
+            q = spec.exact_sku.strip().upper()
+            if q == str(row.get("item_code") or "").upper() or q == str(row.get("item_name") or "").upper():
+                return 1000.0, ["exact_sku"]
+
+        if spec.family_code:
+            req_fam = spec.family_code.upper()
+            if req_fam == "SURFACING":
+                if fam in ("SEM", "SEMT") and ced is not None and ced >= 16.0:
+                    score += 45.0
+                    reasons.append("surfacing_match")
+                else:
+                    score -= 35.0
+            elif fam == req_fam:
+                score += 45.0
+                reasons.append(f"family={fam}")
+            elif fam in FAMILY_COMPATIBILITY.get(req_fam, set()):
+                score += 28.0
+                reasons.append(f"compat_family={fam}")
+            else:
+                score -= 30.0
+        else:
+            if fam in ACCESSORY_FAMILIES:
+                score -= 25.0
+            else:
+                score += 5.0
+
+        if spec.tool_material and spec.tool_material != "AMBIGUOUS_C_HSS":
+            req_mat = spec.tool_material.upper()
+            if mat == req_mat:
+                score += 35.0
+                reasons.append(f"material={mat}")
+            elif req_mat == "C" and mat in ("CW", "TCT"):
+                score += 12.0
+                reasons.append(f"brazed_carbide={mat}")
+            elif req_mat in ("CW", "TCT") and mat in ("CW", "TCT"):
+                score += 30.0
+                reasons.append(f"material={mat}")
+            else:
+                score -= 35.0
+
+        if spec.workpiece:
+            wp = spec.workpiece.lower()
+            if wp == "natural_wood":
+                if mat == "HSS":
+                    score += 30.0
+                    reasons.append("hss_for_natural_wood")
+                elif mat == "C" and fam in ("FEM", "EM", "SEM"):
+                    score -= 45.0
+                else:
+                    score -= 10.0
+            elif wp in ("mdf", "mdf_melamine"):
+                if mat in ("C", "CW", "TCT"):
+                    score += 20.0
+                    reasons.append("carbide_for_mdf")
+                elif mat == "HSS":
+                    score -= 35.0
+                if wp == "mdf_melamine" and direction == "UM&DM":
+                    score += 30.0
+                    reasons.append("compression_for_melamine")
+            elif wp == "plywood":
+                if mat in ("C", "TCT") and flutes == 3:
+                    score += 30.0
+                    reasons.append("3f_for_plywood")
+                elif fam in ("FEM", "EM", "BEM"):
+                    score += 12.0
+            elif wp in ALUMINUM_ACRYLIC_WORKPIECES:
+                if fam == "ALEM" or (wp == "cladding" and fam == "ALV"):
+                    score += 40.0
+                    reasons.append(f"{fam}_for_{wp}")
+                elif flutes == 1 and mat == "C":
+                    score += 20.0
+                else:
+                    score -= 25.0
+            elif wp == "cement_board":
+                if brand == "AD" and ced in (8.0, 9.5):
+                    score += 40.0
+                    reasons.append("ardin_for_cement_board")
+            elif wp in STONE_WORKPIECES:
+                if fam == "M&G_TOOL":
+                    score += 45.0
+                    reasons.append("marble_granite_tool")
+                else:
+                    score -= 35.0
+
+        # 3b. Soft ranking boost for operation & face_finish (NEVER a hard filter!)
+        if spec.operation:
+            op = spec.operation.lower()
+            if op == "cutting":
+                if fam in ("EM", "FEM", "SEM", "SEMT", "REM", "ALEM"):
+                    score += 32.0
+                    reasons.append("op_cutting_boost")
+                elif fam in ("BN", "TBN", "FBN", "RBN", "RE"):
+                    score -= 12.0
+            elif op == "roughing":
+                if fam in ("REM", "RSEM", "RBN"):
+                    score += 32.0
+                    reasons.append("op_roughing_boost")
+            elif op == "carving_3d":
+                if fam in ("TBN", "BN", "FBN", "RE", "RBN"):
+                    score += 30.0
+                    reasons.append("op_carving3d_boost")
+            elif op == "v_carving":
+                if fam in ("V", "ALV"):
+                    score += 35.0
+                    reasons.append("op_v_boost")
+            elif op == "profiling":
+                if fam in ("PROFILE", "BB", "SBN"):
+                    score += 32.0
+                    reasons.append("op_profiling_boost")
+            elif op == "drilling":
+                if fam in ("DRILL", "HB"):
+                    score += 35.0
+                    reasons.append("op_drilling_boost")
+
+        if spec.face_finish:
+            ff = spec.face_finish.lower()
+            if ff == "melamine_two_sides" and direction == "UM&DM":
+                score += 30.0
+                reasons.append("compression_two_sides")
+            elif ff == "melamine_one_side" and direction == "DM":
+                score += 20.0
+                reasons.append("downcut_one_side")
+
+        if spec.ced_mm is not None:
+            if ced is not None:
+                diff = abs(float(ced) - float(spec.ced_mm))
+                if diff < 0.05:
+                    score += 45.0
+                    reasons.append(f"ced={ced}")
+                elif diff <= 0.6:
+                    score += 12.0
+                    reasons.append(f"ced_near={ced}")
+                else:
+                    score -= 30.0
+            else:
+                score -= 15.0
+
+        if spec.shank_d_mm is not None:
+            if shank is not None:
+                diff = abs(float(shank) - float(spec.shank_d_mm))
+                if diff < 0.05:
+                    score += 35.0
+                    reasons.append(f"shank={shank}")
+                elif {round(float(shank), 1), round(float(spec.shank_d_mm), 1)} == {12.0, 12.7}:
+                    score += 20.0
+                    reasons.append(f"shank_inch_equiv={shank}")
+                else:
+                    score -= 25.0
+            else:
+                score -= 10.0
+
+        if spec.cel_mm is not None:
+            if cel is not None:
+                diff = abs(float(cel) - float(spec.cel_mm))
+                if diff < 0.5:
+                    score += 30.0
+                    reasons.append(f"cel={cel}")
+                elif diff <= 5.0:
+                    score += 15.0
+                    reasons.append(f"cel_near={cel}")
+                elif float(cel) > float(spec.cel_mm):
+                    score += 5.0
+                else:
+                    score -= 15.0
+
+        if spec.oal_mm is not None:
+            if oal is not None:
+                diff = abs(float(oal) - float(spec.oal_mm))
+                if diff < 0.5:
+                    score += 30.0
+                    reasons.append(f"oal={oal}")
+                elif diff <= 6.0:
+                    score += 22.0
+                    reasons.append(f"oal_near={oal}")
+                elif diff <= 15.0:
+                    score += 6.0
+                else:
+                    score -= 12.0
+
+        if spec.board_thickness_mm is not None and cel is not None:
+            if float(cel) >= float(spec.board_thickness_mm) + 2.0:
+                score += 12.0
+                reasons.append("cel_fits_thickness")
+            else:
+                score -= 12.0
+
+        if spec.flutes is not None:
+            if flutes is not None:
+                if int(flutes) == int(spec.flutes):
+                    score += 20.0
+                    reasons.append(f"flutes={flutes}")
+                else:
+                    score -= 12.0
+
+        if spec.milling_direction:
+            if direction == spec.milling_direction:
+                score += 25.0
+                reasons.append(f"dir={direction}")
+            else:
+                score -= 15.0
+
+        if spec.angle_deg is not None:
+            v_ang = _extract_v_angle(row)
+            if v_ang is not None and abs(v_ang - float(spec.angle_deg)) < 1.0:
+                score += 30.0
+                reasons.append(f"angle={v_ang}")
+            elif fam in ("V", "ALV"):
+                score -= 15.0
+
+        if spec.brand_or_alloy:
+            req_b = spec.brand_or_alloy.upper()
+            if brand.upper() == req_b or req_b in str(row.get("item_name") or "").upper():
+                score += 30.0
+                reasons.append(f"brand={req_b}")
+            else:
+                score -= 15.0
+
+        return score, reasons
+
+    def search(self, spec: RequestedItemSpec, top_k: int = 15) -> List[CandidateItem]:
+        scored: List[CandidateItem] = []
+        for row in self.catalog:
+            fam = str(row.get("family_code") or "")
+            is_de = bool(row.get("is_double_ended")) or fam == "DOUBLE_ENDED"
+            is_exact_sku = bool(
+                spec.exact_sku
+                and spec.exact_sku.strip().upper()
+                in (
+                    str(row.get("item_code") or "").upper(),
+                    str(row.get("item_name") or "").upper(),
+                )
+            )
+            if is_de and not spec.double_ended_requested and not is_exact_sku:
+                continue
+
+            # Application-safe gate: do not pollute wood/carving/general searches with ALEM/ALV/M&G_TOOL
+            if not is_exact_sku and not _is_specialty_allowed(spec, fam):
+                continue
+
+            sc, reasons = self.score_item(spec, row)
+            if sc <= 0.0:
+                continue
+            scored.append(
+                CandidateItem(
+                    item_code=str(row["item_code"]),
+                    item_name=str(row["item_name"]),
+                    family_code=fam,
+                    family_name_ar=str(row.get("family_name_ar") or ""),
+                    material_code=str(row.get("material_code") or ""),
+                    tool_material_ar=str(row.get("tool_material_ar") or ""),
+                    ced_mm=row.get("ced_mm"),
+                    cel_mm=row.get("cel_mm"),
+                    shank_d_mm=row.get("shank_d_mm"),
+                    oal_mm=row.get("oal_mm"),
+                    flutes=row.get("flutes"),
+                    milling_direction=row.get("milling_direction"),
+                    alloy_brand=row.get("alloy_brand"),
+                    taper_angle_deg=row.get("taper_angle_deg"),
+                    price_tier=row.get("price_tier"),
+                    is_double_ended=is_de,
+                    score=round(sc, 2),
+                    match_reasons=reasons,
+                )
+            )
+
+        if not scored:
+            return []
+
+        top_score = max(x.score for x in scored)
+        if spec.sort_preference == "longest_cel":
+            scored.sort(key=lambda c: (c.score >= (top_score - 10.0), c.cel_mm or 0.0, c.score), reverse=True)
+        elif spec.sort_preference == "largest_ced":
+            scored.sort(key=lambda c: (c.score >= (top_score - 10.0), c.ced_mm or 0.0, c.score), reverse=True)
+        elif spec.sort_preference == "smallest_ced":
+            scored.sort(
+                key=lambda c: (-(1 if c.score >= (top_score - 10.0) else 0), c.ced_mm or 999.0, -c.score)
+            )
+        else:
+            scored.sort(key=lambda c: (c.score, c.cel_mm or 0.0), reverse=True)
+
+        best_score = scored[0].score
+        filtered = [c for c in scored if c.score >= best_score - 25.0]
+        return filtered[:top_k]
+
+
+def resolve_displayed_references(
+    reader_out: ReaderOutput,
+    displayed: Sequence[DisplayedProduct],
+) -> Tuple[List[DisplayedProduct], bool]:
+    """
+    Reference Resolver: runs BEFORE any new catalog search.
+    Returns: (matched_displayed_products, is_ambiguous_quantity_followup)
+    """
+    if not displayed:
+        return [], False
+
+    # 1. Explicit positional references ("الأولى", "التانية", etc.)
+    if reader_out.referenced_displayed_positions:
+        pos_set = set(reader_out.referenced_displayed_positions)
+        matched = [p for p in displayed if p.position in pos_set]
+        if matched:
+            return matched, False
+
+    # 2. Attribute matching against displayed_products ("بكام البنطة ال 6 ملي سلاح 25 وصورها")
+    attrs = dict(reader_out.referenced_attributes or {})
+    if not attrs and reader_out.items:
+        it0 = reader_out.items[0]
+        for k in ("ced_mm", "cel_mm", "shank_d_mm", "oal_mm", "family_code"):
+            v = getattr(it0, k, None)
+            if v is not None and it0.field_sources.get(k) == "explicit":
+                attrs[k] = v
+
+    if attrs:
+        matched = []
+        for p in displayed:
+            ok = True
+            for k, v in attrs.items():
+                if v is None:
+                    continue
+                pv = p.specs.get(k)
+                if pv is None:
+                    ok = False
+                    break
+                if isinstance(v, (int, float)) and isinstance(pv, (int, float)):
+                    if abs(float(pv) - float(v)) > 0.6:
+                        ok = False
+                        break
+                elif str(pv).upper() != str(v).upper():
+                    ok = False
+                    break
+            if ok:
+                matched.append(p)
+        if matched:
+            return matched, False
+
+    # 3. Ambiguous quantity follow-up ("هات 2") with 2+ displayed items
+    if reader_out.intent == "product_followup" and reader_out.quantity is not None and len(displayed) >= 2:
+        return [], True
+
+    # 4. Single displayed product follow-up ("بكام دي؟" / "هات 2" when only 1 item was shown)
+    if reader_out.intent == "product_followup" and len(displayed) == 1:
+        return [displayed[0]], False
+
+    return [], False
+
+
+def group_candidates(
+    groups: Sequence[ItemMatchGroup],
+) -> Tuple[List[GroupedVariantLine], List[DisplayedProduct], List[float], List[str], List[float]]:
+    """
+    Smart Variant Grouping in Python BEFORE Writer sees the data.
+    Groups candidates sharing (family_code, material_code, ced_mm, shank_d_mm, flutes, milling_direction).
+    """
+    grouped_lines: List[GroupedVariantLine] = []
+    displayed_list: List[DisplayedProduct] = []
+    verified_prices: List[float] = []
+    verified_skus: List[str] = []
+    rec_stocks: List[float] = []
+
+    pos = 1
+    for g in groups:
+        buckets: Dict[Tuple[Any, ...], List[CandidateItem]] = {}
+        for c in g.candidates:
+            key = (
+                c.family_code,
+                c.material_code,
+                c.ced_mm,
+                c.shank_d_mm,
+                c.flutes,
+                c.milling_direction,
+            )
+            buckets.setdefault(key, []).append(c)
+
+        for key, items in buckets.items():
+            fam, mat, ced, shank, flutes, direction = key
+            fam_ar = FAMILY_SHORT_AR.get(fam, items[0].family_name_ar or fam)
+            mat_ar = _material_label_ar(mat)
+            parts = [fam_ar]
+            if mat_ar:
+                parts.append(mat_ar)
+            if flutes == 1:
+                parts.append("سن واحد")
+            elif flutes:
+                parts.append(f"{flutes} ريشة")
+            if direction == "UM&DM":
+                parts.append("أب أند داون")
+            if ced is not None:
+                parts.append(f"{_fmt_num(ced)} مم")
+            if shank is not None:
+                parts.append(f"كعب {_fmt_num(shank)}")
+            label_ar = " ".join(parts)
+
+            # Deduplicate identical (cel_mm, oal_mm, price_egp) lines while keeping best stock
+            seen_sig: Set[Tuple[Any, ...]] = set()
+            variant_rows: List[Dict[str, Any]] = []
+            max_avail = 0.0
+            for c in items:
+                price = c.live.price_egp if c.live else None
+                avail = c.live.unreserved_stock if c.live else 0.0
+                img_url = c.live.image_url if c.live else None
+                max_avail = max(max_avail, avail)
+                sig = (c.cel_mm, c.oal_mm, price)
+                if sig in seen_sig:
+                    continue
+                seen_sig.add(sig)
+
+                if price is not None:
+                    verified_prices.append(price)
+                verified_skus.append(c.item_code)
+                rec_stocks.append(avail)
+
+                variant_rows.append(
+                    {
+                        "position": pos,
+                        "sku": c.item_code,
+                        "cel_mm": c.cel_mm,
+                        "oal_mm": c.oal_mm,
+                        "price_egp": price,
+                        "available_qty": avail,
+                        "image_url": img_url,
+                    }
+                )
+                displayed_list.append(
+                    DisplayedProduct(
+                        position=pos,
+                        sku=c.item_code,
+                        item_name=c.item_name,
+                        family_code=c.family_code,
+                        family_name_ar=fam_ar,
+                        material_code=c.material_code,
+                        specs={
+                            "ced_mm": c.ced_mm,
+                            "shank_d_mm": c.shank_d_mm,
+                            "cel_mm": c.cel_mm,
+                            "oal_mm": c.oal_mm,
+                            "flutes": c.flutes,
+                            "family_code": c.family_code,
+                        },
+                        price_egp=price,
+                        available_qty=avail,
+                        image_url=img_url,
+                    )
+                )
+                pos += 1
+
+            shortfall = bool(
+                g.requested_qty is not None and 0 < max_avail < float(g.requested_qty)
+            )
+            grouped_lines.append(
+                GroupedVariantLine(
+                    group_label_ar=label_ar,
+                    family_code=fam,
+                    material_code=mat,
+                    ced_mm=ced,
+                    shank_d_mm=shank,
+                    flutes=flutes,
+                    milling_direction=direction,
+                    variants=variant_rows,
+                    other_lengths_available=g.other_lengths_available,
+                    stock_shortfall=shortfall,
+                    requested_qty=g.requested_qty,
+                    max_available_qty=max_avail,
+                )
+            )
+
+    return grouped_lines, displayed_list, verified_prices, verified_skus, rec_stocks
+
+
+def _detect_safety_trigger(message: str, symptom: Optional[str]) -> bool:
+    combined = normalize_digits(f"{message} {symptom or ''}")
+    return any(kw in combined for kw in SAFETY_TRIGGER_KEYWORDS)
+
+
+def _match_troubleshooting_mode(message: str, symptom: Optional[str]) -> Dict[str, Any]:
+    tb = load_troubleshooting()
+    combined = normalize_digits(f"{message} {symptom or ''}")
+    modes = tb.get("diagnostic_modes") or []
+    best = None
+    best_hits = 0
+    for mode in modes:
+        hits = sum(1 for trig in (mode.get("triggers_ar") or []) if trig in combined)
+        if hits > best_hits:
+            best_hits = hits
+            best = mode
+    return best or (modes[0] if modes else {})
+
+
+def _build_company_fast_path(
+    reader_out: ReaderOutput,
+    commercial_stage: str,
+) -> Optional[DialogDecision]:
+    """Deterministic Fast-Path for verified company facts & commercial guards (zero Writer LLM call)."""
+    facts = load_company_facts()
+    topic = (reader_out.company_topic or "").lower()
+    company = facts.get("company") or {}
+    shipping = facts.get("shipping") or {}
+    payment = facts.get("payment") or {}
+    services = facts.get("services") or {}
+    refusals: List[str] = []
+
+    # Discount push and/or early payment number probe
+    if reader_out.discount_requested or reader_out.payment_number_requested:
+        parts: List[str] = []
+        if reader_out.discount_requested:
+            refusals.append("unauthorized_discount_refused")
+            parts.append("بخصوص الخصم، الأسعار عندنا ثابتة وأي خصم جملة بيحدده فريق المبيعات فقط في عرض السعر.")
+        if reader_out.payment_number_requested and commercial_stage != "payment":
+            refusals.append("early_payment_number_blocked")
+            methods = " أو ".join(payment.get("methods_ar") or ["إنستا باي", "فودافون كاش", "اتصالات كاش"])
+            parts.append(
+                f"وبالنسبة للدفع متاح {methods} (تحويل المحفظة عليه رسوم 1%)، وبيانات التحويل بنبعتها وقت تأكيد الأوردر."
+            )
+        parts.append("تحب نجهزلك عرض السعر الأول؟")
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="commercial_guard_fast_path",
+            fast_path=True,
+            fast_path_bubbles=[" ".join(parts)],
+            refusal_flags=refusals,
+        )
+
+    if topic in ("location", "hours", "address", "location_hours"):
+        addr = company.get("address_ar", "")
+        hrs = company.get("working_hours_ar", "")
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="company_location_hours_fast_path",
+            fast_path=True,
+            fast_path_bubbles=[
+                f"عنواننا: {addr}\nومواعيد الشغل: {hrs} تحب تسأل عن بنطة معينة؟"
+            ],
+            company_fact_snippet={"address_ar": addr, "working_hours_ar": hrs},
+        )
+
+    if topic == "shipping":
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="company_shipping_fast_path",
+            fast_path=True,
+            fast_path_bubbles=[
+                "بنشحن لكل المحافظات عن طريق الموقف (أسرع وبيوصل في نفس اليوم) أو شركة الشحن (يوم ليومين)، وتكلفة الشحن حسب الوزن وفريق المبيعات بيأكدها وقت تأكيد الأوردر. تحب نكمل على طلبك؟"
+            ],
+            company_fact_snippet=shipping,
+        )
+
+    if topic == "resharpening":
+        rs = services.get("resharpening") or {}
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="company_resharpening_fast_path",
+            fast_path=True,
+            fast_path_bubbles=[
+                f"{rs.get('summary_ar', '')} {rs.get('required_from_customer_ar', '')}"
+            ],
+            company_fact_snippet=rs,
+        )
+
+    if topic == "payment":
+        methods = " أو ".join(payment.get("methods_ar") or ["إنستا باي", "فودافون كاش", "اتصالات كاش"])
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="company_payment_methods_fast_path",
+            fast_path=True,
+            fast_path_bubbles=[
+                f"الدفع قبل الشحن عن طريق {methods} (تحويل المحفظة عليه رسوم 1%)، وبيانات التحويل بنبعتها بعد تأكيد الطلب. تحب أجهزلك عرض السعر؟"
+            ],
+            company_fact_snippet=payment,
+        )
+
+    return None
+
+
+def _resolve_secondary_answers(secondary_intents: Sequence[str]) -> List[str]:
+    """Answer secondary questions (e.g., 'هتوصل امتى') honestly from company_facts.yaml."""
+    if not secondary_intents:
+        return []
+    facts = load_company_facts()
+    answers: List[str] = []
+    seen: Set[str] = set()
+    for raw in secondary_intents:
+        tag = str(raw or "").lower().strip()
+        if tag in ("shipping_time", "shipping", "delivery_time", "delivery") and "shipping" not in seen:
+            seen.add("shipping")
+            answers.append(
+                "وبالنسبة للتوصيل: الموقف أسرع وبيوصل في نفس اليوم، وشركة الشحن خلال يوم ليومين (وتكلفة الشحن وميعاد الخروج بيأكدهم فريق المبيعات وقت تأكيد الأوردر)."
+            )
+        elif tag in ("location", "address", "hours") and "location" not in seen:
+            seen.add("location")
+            c = facts.get("company") or {}
+            answers.append(f"عنواننا: {c.get('address_ar', '')} ومواعيدنا {c.get('working_hours_ar', '')}")
+        elif tag in ("payment", "payment_methods") and "payment" not in seen:
+            seen.add("payment")
+            answers.append("الدفع قبل الشحن عن طريق إنستا باي أو فودافون كاش أو اتصالات كاش (المحفظة عليها 1% رسوم).")
+    return answers
+
+
+def _compute_state_diff(before: SessionState, after: SessionState) -> Dict[str, Any]:
+    diff: Dict[str, Any] = {}
+    if before.active_intent != after.active_intent:
+        diff["active_intent"] = {"from": before.active_intent, "to": after.active_intent}
+    b_specs = before.confirmed_specs.model_dump(exclude_none=True) if before.confirmed_specs else None
+    a_specs = after.confirmed_specs.model_dump(exclude_none=True) if after.confirmed_specs else None
+    if b_specs != a_specs:
+        diff["confirmed_specs"] = {"from": b_specs, "to": a_specs}
+    if before.pending_question_fields != after.pending_question_fields:
+        diff["pending_question_fields"] = {
+            "from": before.pending_question_fields,
+            "to": after.pending_question_fields,
+        }
+    b_skus = [p.sku for p in before.displayed_products]
+    a_skus = [p.sku for p in after.displayed_products]
+    if b_skus != a_skus:
+        diff["displayed_skus"] = {"from": b_skus, "to": a_skus}
+    return diff
+
+
+class CoreEngine:
+    """Full 3-Stage Pipeline Engine (Phase 1 Core + Phase 2 State, Resolver, Grouping, Fast-Path, Writer, Telemetry)."""
+
+    def __init__(
+        self,
+        reader: Optional[AIReader] = None,
+        matcher: Optional[SoftCatalogMatcher] = None,
+        erp_client: Optional[ERPNextReadOnlyClient] = None,
+        telemetry: Optional[TelemetryStore] = None,
+        writer: Optional[Any] = None,
+    ) -> None:
+        self.reader = reader or AIReader()
+        self.matcher = matcher or SoftCatalogMatcher()
+        self.erp = erp_client or ERPNextReadOnlyClient()
+        self.telemetry = telemetry or TelemetryStore()
+        self._writer = writer
+
+    @property
+    def writer(self):
+        if self._writer is None:
+            from src.writer import EgyptianWriter
+
+            self._writer = EgyptianWriter()
+        return self._writer
+
+    def match_specs_with_live_erp(
+        self,
+        specs: Sequence[RequestedItemSpec],
+        *,
+        is_direct_exact_ask: bool = False,
+        max_display_per_group: int = 6,
+    ) -> Tuple[List[ItemMatchGroup], Optional[str], float]:
+        """Run Soft Matcher + batched Live ERPNext lookup + application-safe zero-stock & shortfall policies."""
+        raw_groups: List[Tuple[RequestedItemSpec, List[CandidateItem]]] = []
+        all_skus: List[str] = []
+        for sp in specs:
+            cands = self.matcher.search(sp, top_k=15)
+            raw_groups.append((sp, cands))
+            all_skus.extend(c.item_code for c in cands)
+
+        if not all_skus:
+            return [ItemMatchGroup(requested=sp) for sp in specs], None, 0.0
+
+        live_map, erp_error, erp_ms = self.erp.fetch_items_live(all_skus)
+
+        groups: List[ItemMatchGroup] = []
+        for sp, cands in raw_groups:
+            if erp_error:
+                groups.append(ItemMatchGroup(requested=sp, erp_error=erp_error))
+                continue
+
+            enriched = [c.model_copy(update={"live": live_map.get(c.item_code)}) for c in cands]
+            in_stock_cands = [c for c in enriched if c.live and c.live.in_stock]
+            if sp.sort_preference == "cheapest":
+                in_stock_cands.sort(
+                    key=lambda c: (
+                        c.live.price_egp if (c.live and c.live.price_egp is not None) else 1e9,
+                        -c.score,
+                    )
+                )
+
+            exact_spec_ask = bool(
+                sp.exact_sku
+                or (
+                    sp.ced_mm is not None
+                    and sp.shank_d_mm is not None
+                    and (sp.cel_mm is not None or sp.oal_mm is not None)
+                )
+            )
+            top_cand = enriched[0] if enriched else None
+            top_score = top_cand.score if top_cand else 0.0
+            in_stock_top_tier = [c for c in in_stock_cands if c.score >= top_score - 1.0]
+
+            # Application-safe alternative filtering:
+            # If the top OOS item is a wood/carving family, never offer ALEM/ALV/M&G_TOOL as fallback!
+            same_app_in_stock = [
+                c for c in in_stock_cands if _is_specialty_allowed(sp, c.family_code)
+            ]
+
+            req_qty = sp.quantity
+            best_avail = max((c.live.unreserved_stock for c in same_app_in_stock if c.live), default=0.0)
+            shortfall = bool(req_qty is not None and 0.0 < best_avail < float(req_qty))
+
+            if exact_spec_ask and top_cand and top_cand.live and not top_cand.live.in_stock and not in_stock_top_tier:
+                groups.append(
+                    ItemMatchGroup(
+                        requested=sp,
+                        candidates=[],
+                        out_of_stock=True,
+                        exact_out_of_stock=True,
+                        out_of_stock_requested_item=top_cand,
+                        alternatives=same_app_in_stock[:3],
+                        other_lengths_available=len(same_app_in_stock) > 3,
+                        stock_shortfall=shortfall,
+                        requested_qty=req_qty,
+                        available_qty=best_avail if best_avail > 0 else 0.0,
+                    )
+                )
+            else:
+                # Hide zero-stock items from recommendations
+                shown = same_app_in_stock[:max_display_per_group]
+                all_oos = len(enriched) > 0 and len(shown) == 0
+                groups.append(
+                    ItemMatchGroup(
+                        requested=sp,
+                        candidates=shown,
+                        out_of_stock=all_oos,
+                        exact_out_of_stock=all_oos,
+                        out_of_stock_requested_item=(top_cand if all_oos else None),
+                        alternatives=[],
+                        other_lengths_available=len(same_app_in_stock) > max_display_per_group,
+                        stock_shortfall=shortfall,
+                        requested_qty=req_qty,
+                        available_qty=best_avail if best_avail > 0 else 0.0,
+                    )
+                )
+
+        return groups, erp_error, erp_ms
+
+    def process_turn(
+        self,
+        message: str,
+        *,
+        state: Optional[SessionState] = None,
+        recent_turns: Optional[List[Dict[str, str]]] = None,
+    ) -> Tuple[MatchResult, SessionState]:
+        """Phase-1 compatible Stage 1 + Stage 2 entrypoint."""
+        cur_state = state.model_copy(deep=True) if state is not None else SessionState()
+        turns_for_reader = recent_turns if recent_turns is not None else cur_state.recent_turns
+
+        reader_out, reader_ms, reader_usage = self.reader.read_with_usage(
+            message, state=cur_state, recent_turns=turns_for_reader
+        )
+        if reader_out.llm_error:
+            return (
+                MatchResult(
+                    reader_output=reader_out,
+                    llm_error=reader_out.llm_error,
+                    reader_latency_ms=reader_ms,
+                    reader_usage=reader_usage,
+                ),
+                cur_state,
+            )
+
+        cust_msgs = [t.get("content", "") for t in turns_for_reader if t.get("role") == "user"]
+        cust_msgs.append(message)
+
+        guarded_out, stripped, normalized = apply_number_and_unit_guard(
+            reader_out, cust_msgs, state=cur_state
+        )
+
+        cur_state.recent_turns.append({"role": "user", "content": message})
+        if not guarded_out.topic_switch:
+            cur_state.active_intent = guarded_out.intent
+            if guarded_out.items:
+                cur_state.confirmed_specs = guarded_out.items[0].model_copy(deep=True)
+
+        groups: List[ItemMatchGroup] = []
+        erp_error: Optional[str] = None
+        erp_ms = 0.0
+        if guarded_out.intent in ("direct_product", "product_followup", "recommendation_incomplete") and guarded_out.items:
+            groups, erp_error, erp_ms = self.match_specs_with_live_erp(
+                guarded_out.items,
+                is_direct_exact_ask=(guarded_out.intent == "direct_product"),
+            )
+
+        return (
+            MatchResult(
+                reader_output=guarded_out,
+                stripped_hallucinated_numbers=stripped,
+                normalized_units=normalized,
+                groups=groups,
+                erp_error=erp_error,
+                reader_latency_ms=reader_ms,
+                erp_latency_ms=erp_ms,
+                reader_usage=reader_usage,
+            ),
+            cur_state,
+        )
+
+    def _handle_quotation_workflow(
+        self,
+        guarded_out: ReaderOutput,
+        state: SessionState,
+        secondary_answers: List[str],
+    ) -> DialogDecision:
+        """
+        Phase 4 Controlled Draft Quotation Workflow (100% deterministic Python totals & ERP writes):
+        - Auto-populates quotation_cart from SessionState.last_resolved_product + qty
+        - Collects missing customer_info (full_name, phone, address) in 1 message
+        - Shows concise Draft Summary + Python grand total + secondary answers + explicit confirmation ask
+        - Creates ERPNext Draft ONLY (docstatus = 0) AFTER explicit confirmation with SessionState idempotency
+        """
+        # 1. Idempotency Guard: if Draft was already created in this session and customer repeats confirmation
+        if state.created_quotation_id and (
+            guarded_out.affirms_previous or guarded_out.intent == "quotation_request"
+        ):
+            grand = round(sum(c.line_total for c in state.quotation_cart), 2)
+            extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+            return DialogDecision(
+                action="fast_path_reply",
+                dialog_rule_fired="quotation_draft_idempotent_reuse",
+                fast_path=True,
+                fast_path_bubbles=[
+                    f"عرض السعر اتسجل فعلاً برقم *{state.created_quotation_id}* (مسودة) بإجمالي {_fmt_num(grand)} ج.م.{extra}\nفريق المبيعات هيتواصل معاك للتأكيد والشحن."
+                ],
+                verified_prices=[c.unit_price for c in state.quotation_cart] + [grand],
+                verified_skus=[c.sku for c in state.quotation_cart],
+                secondary_answers_ar=secondary_answers,
+                quotation_draft_result={
+                    "quotation_id": state.created_quotation_id,
+                    "docstatus": 0,
+                    "reused": True,
+                    "grand_total_egp": grand,
+                },
+            )
+
+        # 2. Auto-populate quotation_cart from last resolved displayed product + confirmed qty
+        qty_override = guarded_out.quantity
+        if not state.quotation_cart:
+            src_prod = state.last_resolved_product or (
+                state.displayed_products[0] if len(state.displayed_products) == 1 else None
+            )
+            qty = qty_override or state.last_confirmed_qty
+            if src_prod and qty and qty > 0:
+                unit_p = float(src_prod.price_egp or 0.0)
+                ced_s = _fmt_num(src_prod.specs.get("ced_mm"))
+                sh_s = _fmt_num(src_prod.specs.get("shank_d_mm"))
+                cel_s = _fmt_num(src_prod.specs.get("cel_mm"))
+                lbl = f"{src_prod.family_name_ar}"
+                if ced_s:
+                    lbl += f" {ced_s} مم"
+                if sh_s:
+                    lbl += f" كعب {sh_s}"
+                if cel_s:
+                    lbl += f" سلاح {cel_s}"
+                state.quotation_cart = [
+                    CartItem(
+                        sku=src_prod.sku,
+                        item_name=src_prod.item_name,
+                        label_ar=lbl,
+                        qty=int(qty),
+                        unit_price=unit_p,
+                        line_total=round(int(qty) * unit_p, 2),
+                    )
+                ]
+        elif qty_override and qty_override > 0 and len(state.quotation_cart) == 1:
+            it = state.quotation_cart[0]
+            it.qty = int(qty_override)
+            it.line_total = round(it.qty * it.unit_price, 2)
+
+        # 3. Merge newly provided customer_info
+        if guarded_out.customer_info:
+            ci = guarded_out.customer_info
+            if ci.full_name and ci.full_name.strip():
+                state.customer_info.full_name = ci.full_name.strip()
+            if ci.phone and ci.phone.strip():
+                norm_p = self.erp.normalize_egyptian_phone(ci.phone) or ci.phone.strip()
+                state.customer_info.phone = norm_p
+            if ci.address and ci.address.strip():
+                state.customer_info.address = ci.address.strip()
+
+        state.commercial_stage = "quotation_draft"
+        v_prices = [c.unit_price for c in state.quotation_cart] + [c.line_total for c in state.quotation_cart]
+        grand_total = round(sum(c.line_total for c in state.quotation_cart), 2)
+        if state.quotation_cart:
+            v_prices.append(grand_total)
+        v_skus = [c.sku for c in state.quotation_cart]
+
+        # 4. Explicit confirmation received on Draft Summary -> create Draft-only ERPNext Quotation!
+        if (
+            state.pending_quotation_confirmation
+            and guarded_out.affirms_previous
+            and state.quotation_cart
+            and state.customer_info.is_complete()
+        ):
+            res = self.erp.create_draft_quotation(
+                cart=state.quotation_cart,
+                customer=state.customer_info,
+            )
+            if res.get("erp_error"):
+                return DialogDecision(
+                    action="infra_error",
+                    dialog_rule_fired="quotation_draft_erp_error",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "معلش يا هندسة حصل عطل مؤقت في تسجيل عرض السعر على السيستم، جرب تأكد تاني بعد لحظة وهسجلهولك فوراً."
+                    ],
+                    error_message_ar=res["erp_error"],
+                    quotation_draft_result=res,
+                )
+            q_id = res["quotation_id"]
+            state.created_quotation_id = q_id
+            state.pending_quotation_confirmation = False
+            state.commercial_stage = "payment"
+            dry_tag = " (تجريبي)" if res.get("dry_run") else ""
+            extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+            return DialogDecision(
+                action="fast_path_reply",
+                dialog_rule_fired="quotation_draft_created",
+                fast_path=True,
+                fast_path_bubbles=[
+                    f"تم تسجيل عرض السعر بنجاح كمسودة{dry_tag} برقم *{q_id}* بإجمالي *{_fmt_num(grand_total)} ج.م*.{extra}\nالدفع قبل الشحن (إنستا باي أو فودافون كاش أو اتصالات كاش)، وفريق المبيعات هيتواصل معاك لتأكيد الشحن والدفع."
+                ],
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                secondary_answers_ar=secondary_answers,
+                quotation_draft_result=res,
+            )
+
+        # 5. If cart is still empty, ask ONLY for missing product/qty (never re-ask complete customer_info!)
+        if not state.quotation_cart:
+            extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+            if state.customer_info.is_complete():
+                prompt_msg = f"أنهي بنطة فيهم اللي محتاجها عشان أجهزلك عرض السعر؟{extra}"
+            else:
+                missing_cust = state.customer_info.missing_fields_ar()
+                missing_str = "، ".join(missing_cust)
+                prompt_msg = f"أكيد يا هندسة، قولي محتاج أنهي بنطة فيهم وكمية كام مع: {missing_str}؟{extra}"
+            return DialogDecision(
+                action="fast_path_reply",
+                dialog_rule_fired="quotation_missing_cart_items",
+                fast_path=True,
+                fast_path_bubbles=[prompt_msg],
+                secondary_answers_ar=secondary_answers,
+            )
+
+        # 6. If customer info is incomplete, ask ONLY for missing fields (NEVER re-ask confirmed qty!)
+        missing_cust = state.customer_info.missing_fields_ar()
+        if missing_cust:
+            missing_str = "، ".join(missing_cust)
+            extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+            return DialogDecision(
+                action="fast_path_reply",
+                dialog_rule_fired="quotation_collect_customer_info",
+                fast_path=True,
+                fast_path_bubbles=[
+                    f"تمام يا هندسة، عشان أجهزلك عرض السعر ابعتلي بس: {missing_str}.{extra}"
+                ],
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                secondary_answers_ar=secondary_answers,
+            )
+
+        # 7. Cart + Customer Info complete -> show concise Draft Summary & require explicit confirmation!
+        state.pending_quotation_confirmation = True
+        item_lines = [
+            f"- {c.label_ar}: {c.qty} × {_fmt_num(c.unit_price)} = {_fmt_num(c.line_total)} ج.م"
+            for c in state.quotation_cart
+        ]
+        summary_bubble = (
+            f"*ملخص عرض السعر:*\n"
+            f"الاسم: {state.customer_info.full_name}\n"
+            f"الموبايل: {state.customer_info.phone}\n"
+            f"العنوان: {state.customer_info.address}\n"
+            + "\n".join(item_lines)
+            + f"\n*الإجمالي: {_fmt_num(grand_total)} ج.م*"
+        )
+        confirm_parts = []
+        if secondary_answers:
+            confirm_parts.extend(secondary_answers)
+        confirm_parts.append("أأكدلك عرض السعر بالبيانات دي؟")
+        return DialogDecision(
+            action="fast_path_reply",
+            dialog_rule_fired="quotation_draft_summary_confirm",
+            fast_path=True,
+            fast_path_bubbles=[summary_bubble, "\n".join(confirm_parts)],
+            verified_prices=v_prices,
+            verified_skus=v_skus,
+            secondary_answers_ar=secondary_answers,
+        )
+
+    def build_dialog_decision(
+        self,
+        message: str,
+        guarded_out: ReaderOutput,
+        state: SessionState,
+    ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
+        """Deterministic Stage-2 Dialog Decision Engine (Zero LLM)."""
+        secondary_answers = _resolve_secondary_answers(guarded_out.secondary_intents)
+        already_confirmed = (
+            state.confirmed_specs.model_dump(exclude_none=True)
+            if state.confirmed_specs
+            else {}
+        )
+        if guarded_out.items:
+            for k, v in guarded_out.items[0].model_dump(exclude_none=True).items():
+                if k != "field_sources":
+                    already_confirmed[k] = v
+
+        # 1. Explicit LLM error
+        if guarded_out.llm_error:
+            return (
+                DialogDecision(
+                    action="infra_error",
+                    dialog_rule_fired="llm_error_honest_fallback",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "معلش يا هندسة فيه عطل تقني مؤقت حالياً، جرب تبعتلي رسالتك تاني بعد دقيقة."
+                    ],
+                    error_message_ar=guarded_out.llm_error,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 2. Out of catalog (Fast-Path)
+        if guarded_out.intent == "out_of_catalog":
+            facts = load_company_facts()
+            policy = (facts.get("out_of_catalog") or {}).get(
+                "policy_ar",
+                "مبنبعش قطع غيار المكن زي الحساسات أو طلمبات المية — تخصصنا بنط وأدوات القطع والكولتات.",
+            )
+            return (
+                DialogDecision(
+                    action="fast_path_reply",
+                    dialog_rule_fired="out_of_catalog_fast_path",
+                    fast_path=True,
+                    fast_path_bubbles=[f"للأسف يا هندسة {policy} تحب تسأل عن أي بنطة أو كولت؟"],
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 3. Phase 4 Controlled Draft Quotation Workflow (check BEFORE company_info/chitchat when in quotation flow!)
+        has_cust_info = bool(
+            guarded_out.customer_info
+            and (
+                guarded_out.customer_info.full_name
+                or guarded_out.customer_info.phone
+                or guarded_out.customer_info.address
+            )
+        )
+        affirming_quote = bool(
+            guarded_out.affirms_previous
+            and (
+                state.pending_quotation_confirmation
+                or state.commercial_stage == "quotation_draft"
+                or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
+            )
+        )
+        if guarded_out.intent == "quotation_request" or has_cust_info or affirming_quote:
+            dec = self._handle_quotation_workflow(guarded_out, state, secondary_answers)
+            return dec, [], None, 0.0
+
+        # 4. Company info & commercial guards (Fast-Path)
+        if (
+            guarded_out.intent == "company_info"
+            or guarded_out.discount_requested
+            or (guarded_out.payment_number_requested and state.commercial_stage != "payment")
+        ):
+            fp = _build_company_fast_path(guarded_out, state.commercial_stage)
+            if fp is not None:
+                return fp, [], None, 0.0
+
+        # 5. Troubleshooting & Safety Escalation
+        if guarded_out.intent == "troubleshooting":
+            is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
+            mode = _match_troubleshooting_mode(message, guarded_out.troubleshooting_symptom)
+            if is_safety:
+                tb = load_troubleshooting()
+                stop_msg = (tb.get("safety_escalation_triggers") or {}).get(
+                    "immediate_action_ar",
+                    "وقف الماكينة فوراً للأمان قبل أي فحص أو تشغيل تاني.",
+                )
+                return (
+                    DialogDecision(
+                        action="safety_escalation",
+                        dialog_rule_fired="safety_stop_immediate_fast_path",
+                        fast_path=True,
+                        fast_path_bubbles=[
+                            f"يا هندسة {stop_msg} الأعراض دي خطر على الماكينة وعليك — هحوّلك فوراً لفني الدعم الفني يراجع معاك الحالة قبل ما تشغل تاني."
+                        ],
+                        safety_stop_required=True,
+                        troubleshooting_snippet=mode,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+            return (
+                DialogDecision(
+                    action="troubleshooting_reply",
+                    dialog_rule_fired=f"troubleshooting_{mode.get('id', 'general')}",
+                    troubleshooting_snippet=mode,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 6. Confused / beginner customer — AUTO-EXIT once workpiece AND (operation OR board_thickness_mm) exist!
+        if guarded_out.intent == "recommendation_confused":
+            has_core_ctx = bool(
+                already_confirmed.get("workpiece")
+                and (already_confirmed.get("operation") or already_confirmed.get("board_thickness_mm"))
+            )
+            if not has_core_ctx:
+                missing_c = []
+                if not already_confirmed.get("workpiece"):
+                    missing_c.append("workpiece")
+                if not already_confirmed.get("operation"):
+                    missing_c.append("operation")
+                state.pending_question_fields = missing_c
+                return (
+                    DialogDecision(
+                        action="ask_confused",
+                        dialog_rule_fired="confused_beginner_clarify",
+                        missing_fields=missing_c,
+                        already_confirmed_specs=already_confirmed,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+            # Auto-exit confused mode into recommendation_incomplete asking ONLY still-missing dimensions!
+            guarded_out.intent = "recommendation_incomplete"
+
+        # 7. Chitchat (Fast-Path)
+        if guarded_out.intent == "chitchat":
+            return (
+                DialogDecision(
+                    action="fast_path_reply",
+                    dialog_rule_fired="chitchat_greeting_fast_path",
+                    fast_path=True,
+                    fast_path_bubbles=["أهلاً بيك يا هندسة في الرواد لبنط الـ CNC! محتاج بنطة لإيه النهاردة؟"],
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 8. Reference Resolver BEFORE any new catalog search!
+        if state.displayed_products and (
+            guarded_out.intent == "product_followup"
+            or guarded_out.referenced_displayed_positions
+            or guarded_out.referenced_attributes
+        ):
+            matched_disp, is_ambig_qty = resolve_displayed_references(
+                guarded_out, state.displayed_products
+            )
+            if is_ambig_qty:
+                return (
+                    DialogDecision(
+                        action="ask_which_product",
+                        dialog_rule_fired="ambiguous_quantity_clarification_fast_path",
+                        fast_path=True,
+                        fast_path_bubbles=[
+                            "أنهي مقاس فيهم بالظبط اللي محتاج منه القطعتين يا هندسة عشان أجهزهولك؟"
+                        ],
+                        requested_qty=guarded_out.quantity,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+            if matched_disp:
+                # Fast-Path direct price/image + Python line-total calculation!
+                lines: List[str] = []
+                images: List[ImageAttachment] = []
+                v_prices: List[float] = []
+                v_skus: List[str] = []
+                r_stocks: List[float] = []
+                for p in matched_disp[:3]:
+                    ced_s = _fmt_num(p.specs.get("ced_mm"))
+                    cel_s = _fmt_num(p.specs.get("cel_mm"))
+                    sh_s = _fmt_num(p.specs.get("shank_d_mm"))
+                    desc = f"{p.family_name_ar}"
+                    if ced_s:
+                        desc += f" {ced_s} مم"
+                    if sh_s:
+                        desc += f"، كعب {sh_s}"
+                    if cel_s:
+                        desc += f"، سلاح {cel_s}"
+                    if p.price_egp is not None:
+                        v_prices.append(p.price_egp)
+                    if guarded_out.quantity and p.price_egp is not None and len(matched_disp) == 1:
+                        line_total = round(guarded_out.quantity * p.price_egp, 2)
+                        v_prices.append(line_total)
+                        price_str = f"{guarded_out.quantity} × {_fmt_num(p.price_egp)} = {_fmt_num(line_total)} ج.م"
+                    else:
+                        price_str = f"{_fmt_num(p.price_egp)} ج.م" if p.price_egp is not None else "السعر مع عرض السعر"
+                    lines.append(f"- {desc}: {price_str}")
+                    v_skus.append(p.sku)
+                    r_stocks.append(p.available_qty)
+                    if guarded_out.wants_images and p.image_url:
+                        images.append(ImageAttachment(sku=p.sku, label_ar=desc, url=p.image_url))
+
+                state.last_resolved_product = matched_disp[0]
+                if guarded_out.quantity:
+                    state.last_confirmed_qty = guarded_out.quantity
+
+                closing = "محتاج كام بنطة منها؟"
+                if guarded_out.quantity:
+                    if 0 < matched_disp[0].available_qty < guarded_out.quantity:
+                        closing = f"المتاح حالياً في المخزن {_fmt_num(matched_disp[0].available_qty)} قطعة بس، تحب أجهزلك بيهم؟"
+                    else:
+                        closing = f"تحب أجهزلك عرض سعر بالـ {guarded_out.quantity} قطع؟"
+
+                extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+                return (
+                    DialogDecision(
+                        action="fast_path_reply",
+                        dialog_rule_fired="displayed_reference_resolved_fast_path",
+                        fast_path=True,
+                        fast_path_bubbles=["\n".join(lines) + f"{extra}\n\n{closing}"],
+                        fast_path_images=images,
+                        resolved_products=matched_disp,
+                        verified_prices=v_prices,
+                        verified_skus=v_skus,
+                        recommended_stocks=r_stocks,
+                        images_to_attach=images,
+                        secondary_answers_ar=secondary_answers,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+
+        # 9. Ambiguous numbers check (e.g., "بول نوز كعب ٣ طول ٦،١٢")
+        if guarded_out.ambiguous_numbers:
+            return (
+                DialogDecision(
+                    action="ask_ambiguous_number",
+                    dialog_rule_fired="ambiguous_number_clarification",
+                    ambiguous_numbers=guarded_out.ambiguous_numbers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
+        if guarded_out.intent == "recommendation_incomplete":
+            missing: List[str] = []
+            if not already_confirmed.get("workpiece"):
+                missing.append("workpiece")
+            if already_confirmed.get("ced_mm") is None:
+                missing.append("ced_mm")
+            if already_confirmed.get("shank_d_mm") is None:
+                missing.append("shank_d_mm")
+            if already_confirmed.get("board_thickness_mm") is None and already_confirmed.get("cel_mm") is None:
+                missing.append("board_thickness_mm")
+            if missing:
+                state.pending_question_fields = missing
+                return (
+                    DialogDecision(
+                        action="ask_missing_specs",
+                        dialog_rule_fired="bundle_missing_specs_one_message",
+                        missing_fields=missing,
+                        already_confirmed_specs=already_confirmed,
+                        secondary_answers_ar=secondary_answers,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+
+        # 11. Product Search + Live ERPNext Enrichment
+        if not guarded_out.items:
+            state.pending_question_fields = ["workpiece", "ced_mm", "shank_d_mm"]
+            return (
+                DialogDecision(
+                    action="ask_missing_specs",
+                    dialog_rule_fired="no_specs_extracted_ask_all",
+                    missing_fields=["workpiece", "ced_mm", "shank_d_mm"],
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        groups, erp_error, erp_ms = self.match_specs_with_live_erp(
+            guarded_out.items,
+            is_direct_exact_ask=(guarded_out.intent == "direct_product"),
+        )
+        if erp_error:
+            return (
+                DialogDecision(
+                    action="infra_error",
+                    dialog_rule_fired="erp_error_honest_fallback",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "معلش يا هندسة سيستم الأسعار والمخزن فيه بطء مؤقت دلوقتي، جرب تبعتلي تاني بعد لحظة وهأكدلك السعر والمتاح فوراً."
+                    ],
+                    error_message_ar=erp_error,
+                ),
+                groups,
+                erp_error,
+                erp_ms,
+            )
+
+        # Existence check ("عندكم بنط ألومنيوم؟") -> ONLY when BOTH ced_mm and shank_d_mm are None!
+        # If customer specified a diameter or shank (e.g. "طب كعب ٨ موجود؟"), show matching in-stock options + live prices directly.
+        all_dims_unspecified = all(
+            (it.ced_mm is None and it.shank_d_mm is None) for it in guarded_out.items
+        )
+        if guarded_out.is_existence_check and all_dims_unspecified:
+            in_stock_diams = sorted(
+                {c.ced_mm for g in groups for c in g.candidates if c.ced_mm is not None}
+            )
+            diams_str = "، ".join(f"{_fmt_num(d)} مم" for d in in_stock_diams[:8])
+            summary = {"available_diameters_mm": in_stock_diams, "count": sum(len(g.candidates) for g in groups)}
+            return (
+                DialogDecision(
+                    action="confirm_existence",
+                    dialog_rule_fired="existence_check_brief_confirmation",
+                    fast_path=bool(in_stock_diams),
+                    fast_path_bubbles=(
+                        [f"أيوه يا هندسة متاح عندنا مقاسات: {diams_str}. محتاج مقاس كام وكعب كام؟"]
+                        if in_stock_diams
+                        else []
+                    ),
+                    existence_summary=summary,
+                ),
+                groups,
+                None,
+                erp_ms,
+            )
+
+        # Smart Grouping + Displayed Products update
+        grouped_lines, new_displayed, v_prices, v_skus, r_stocks = group_candidates(groups)
+        if new_displayed:
+            state.displayed_products = new_displayed
+            state.pending_question_fields = []
+
+        oos_details: List[Dict[str, Any]] = []
+        shortfalls: List[Dict[str, Any]] = []
+        for g in groups:
+            if g.exact_out_of_stock or g.out_of_stock:
+                oos_item = g.out_of_stock_requested_item
+                oos_details.append(
+                    {
+                        "requested": g.requested.model_dump(exclude_none=True),
+                        "out_of_stock_item_name": oos_item.item_name if oos_item else None,
+                        "out_of_stock_family": oos_item.family_code if oos_item else None,
+                        "has_same_app_alternatives": bool(g.alternatives),
+                    }
+                )
+            if g.stock_shortfall:
+                shortfalls.append(
+                    {
+                        "requested_qty": g.requested_qty,
+                        "available_qty": g.available_qty,
+                    }
+                )
+
+        if not grouped_lines and oos_details:
+            return (
+                DialogDecision(
+                    action="out_of_stock_notice",
+                    dialog_rule_fired="exact_out_of_stock_no_misleading_substitute",
+                    out_of_stock_details=oos_details,
+                    requested_qty=guarded_out.quantity,
+                ),
+                groups,
+                None,
+                erp_ms,
+            )
+
+        images_to_attach: List[ImageAttachment] = []
+        if guarded_out.wants_images:
+            for p in new_displayed[:3]:
+                if p.image_url:
+                    images_to_attach.append(
+                        ImageAttachment(sku=p.sku, label_ar=p.family_name_ar, url=p.image_url)
+                    )
+
+        return (
+            DialogDecision(
+                action="show_products",
+                dialog_rule_fired="smart_grouped_products",
+                grouped_variants=grouped_lines,
+                out_of_stock_details=oos_details,
+                stock_shortfalls=shortfalls,
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                recommended_stocks=r_stocks,
+                images_to_attach=images_to_attach,
+                requested_qty=guarded_out.quantity,
+            ),
+            groups,
+            None,
+            erp_ms,
+        )
+
+    def run_turn(
+        self,
+        message: str,
+        *,
+        session_id: str = "default",
+        state: Optional[SessionState] = None,
+        persist_session: bool = True,
+        log_telemetry: bool = True,
+    ) -> Tuple[TurnResponse, SessionState]:
+        """Full 3-Stage Phase 2 Turn Pipeline: Reader -> Guard/Engine -> Writer/Scoped Guard -> SQLite Telemetry."""
+        t_total = time.perf_counter()
+        cur_state = (
+            state.model_copy(deep=True)
+            if state is not None
+            else self.telemetry.get_session(session_id)
+        )
+        cur_state.session_id = session_id
+        before_state = cur_state.model_copy(deep=True)
+
+        # Stage 1: AI Reader
+        reader_out, reader_ms, total_usage = self.reader.read_with_usage(
+            message, state=cur_state, recent_turns=cur_state.recent_turns
+        )
+
+        # Stage 2: Number & Unit Guard
+        cust_msgs = [t.get("content", "") for t in cur_state.recent_turns if t.get("role") == "user"]
+        cust_msgs.append(message)
+        if not reader_out.llm_error:
+            guarded_out, stripped, normalized = apply_number_and_unit_guard(
+                reader_out, cust_msgs, state=cur_state
+            )
+        else:
+            guarded_out, stripped, normalized = reader_out, [], []
+
+        # Update recent turns & non-destructive topic_switch state handling
+        cur_state.recent_turns.append({"role": "user", "content": message})
+        if not guarded_out.llm_error and not guarded_out.topic_switch:
+            cur_state.active_intent = guarded_out.intent
+            if guarded_out.items and guarded_out.intent in ("direct_product", "recommendation_incomplete"):
+                cur_state.confirmed_specs = guarded_out.items[0].model_copy(deep=True)
+
+        # Stage 2: Dialog Decision (Resolver + Matcher + Live ERPNext + Smart Grouping + Fast-Path)
+        decision, groups, erp_error, erp_ms = self.build_dialog_decision(
+            message, guarded_out, cur_state
+        )
+
+        # Stage 3: Writer + Scoped Guard (skipped when deterministic Fast-Path handles it!)
+        writer_ms = 0.0
+        raw_writer_dict: Optional[Dict[str, Any]] = None
+        guard_status = "fast_path"
+        guard_rejections: List[str] = []
+
+        if decision.fast_path and decision.fast_path_bubbles:
+            bubbles = list(decision.fast_path_bubbles)[:2]
+            images = list(decision.fast_path_images)
+        else:
+            w_out, raw_writer_dict, guard_status, guard_rejections, writer_ms, w_usage = (
+                self.writer.write_checked(
+                    user_message=message,
+                    decision=decision,
+                    commercial_stage=cur_state.commercial_stage,
+                )
+            )
+            total_usage = total_usage.add(w_usage)
+            bubbles = w_out.bubbles
+            images = w_out.images or decision.images_to_attach
+
+        cur_state.recent_turns.append({"role": "assistant", "content": "\n".join(bubbles)})
+        if len(cur_state.recent_turns) > 12:
+            cur_state.recent_turns = cur_state.recent_turns[-12:]
+
+        total_ms = (time.perf_counter() - t_total) * 1000.0
+        error_state = guarded_out.llm_error or erp_error
+        state_diff = _compute_state_diff(before_state, cur_state)
+        state_diff["session_state"] = {
+            "active_intent": cur_state.active_intent,
+            "confirmed_specs": (
+                cur_state.confirmed_specs.model_dump(exclude_none=True)
+                if cur_state.confirmed_specs
+                else None
+            ),
+            "pending_question_fields": cur_state.pending_question_fields,
+            "displayed_products": [p.model_dump(exclude_none=True) for p in cur_state.displayed_products],
+            "quotation_cart": [c.model_dump() for c in cur_state.quotation_cart],
+            "customer_info": cur_state.customer_info.model_dump(exclude_none=True),
+            "pending_quotation_confirmation": cur_state.pending_quotation_confirmation,
+            "created_quotation_id": cur_state.created_quotation_id,
+            "commercial_stage": cur_state.commercial_stage,
+        }
+
+        trace_id: Optional[int] = None
+        if log_telemetry:
+            trace_id = self.telemetry.log_trace(
+                session_id=session_id,
+                user_message=message,
+                reader_data={
+                    "output": guarded_out.model_dump(),
+                    "stripped_hallucinated_numbers": stripped,
+                    "normalized_units": normalized,
+                },
+                state_diff=state_diff,
+                matcher_erp={
+                    "groups": [g.model_dump() for g in groups],
+                    "erp_error": erp_error,
+                },
+                dialog_rule_fired=decision.dialog_rule_fired,
+                fast_path=decision.fast_path,
+                dialog_decision=decision.model_dump(),
+                raw_writer=raw_writer_dict,
+                checked_reply={
+                    "bubbles": bubbles,
+                    "images": [img.model_dump() for img in images],
+                },
+                guard_status=guard_status,
+                guard_rejections=guard_rejections,
+                reader_latency_ms=reader_ms,
+                erp_latency_ms=erp_ms,
+                writer_latency_ms=writer_ms,
+                total_latency_ms=total_ms,
+                usage=total_usage,
+                error_state=error_state,
+            )
+
+        if persist_session:
+            self.telemetry.save_session(cur_state)
+
+        resp = TurnResponse(
+            session_id=session_id,
+            bubbles=bubbles,
+            images=images,
+            fast_path=decision.fast_path,
+            dialog_rule_fired=decision.dialog_rule_fired,
+            verified_prices=decision.verified_prices,
+            verified_skus=decision.verified_skus,
+            recommended_stocks=decision.recommended_stocks,
+            guard_status=guard_status,
+            guard_rejections=guard_rejections,
+            reader_latency_ms=round(reader_ms, 1),
+            erp_latency_ms=round(erp_ms, 1),
+            writer_latency_ms=round(writer_ms, 1),
+            total_latency_ms=round(total_ms, 1),
+            usage=total_usage,
+            trace_id=trace_id,
+            error=error_state,
+        )
+        return resp, cur_state
+
+
+_DEFAULT_ENGINE: Optional[CoreEngine] = None
+
+
+def get_engine() -> CoreEngine:
+    global _DEFAULT_ENGINE
+    if _DEFAULT_ENGINE is None:
+        _DEFAULT_ENGINE = CoreEngine()
+    return _DEFAULT_ENGINE
+
+
+def run_turn(
+    message: str,
+    *,
+    session_id: str = "eval",
+    state: Optional[SessionState] = None,
+) -> Tuple[Dict[str, Any], SessionState]:
+    """Eval-friendly wrapper returning (TurnResponse dict, updated SessionState)."""
+    eng = get_engine()
+    resp, new_state = eng.run_turn(
+        message,
+        session_id=session_id,
+        state=state,
+        persist_session=False,
+        log_telemetry=True,
+    )
+    return resp.model_dump(), new_state
+
+
+def match_and_price(spec_dict: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic Layer-2 entrypoint for evals/run_eval.py."""
+    eng = get_engine()
+    specs = legacy_exp_to_specs(spec_dict)
+    groups, erp_error, erp_ms = eng.match_specs_with_live_erp(specs)
+    candidates: List[Dict[str, Any]] = []
+    for g in groups:
+        for c in g.candidates:
+            candidates.append(
+                {
+                    "item_code": c.item_code,
+                    "item_name": c.item_name,
+                    "family_code": c.family_code,
+                    "material_code": c.material_code,
+                    "ced_mm": c.ced_mm,
+                    "shank_d_mm": c.shank_d_mm,
+                    "cel_mm": c.cel_mm,
+                    "oal_mm": c.oal_mm,
+                    "is_double_ended": c.is_double_ended,
+                    "score": c.score,
+                    "price_egp": c.live.price_egp if c.live else None,
+                    "stock": c.live.unreserved_stock if c.live else 0.0,
+                    "image_url": c.live.image_url if c.live else None,
+                }
+            )
+    return {
+        "candidates": candidates,
+        "groups": [g.model_dump() for g in groups],
+        "erp_error": erp_error,
+        "erp_latency_ms": erp_ms,
+    }
+
+
+def legacy_exp_to_specs(exp: Dict[str, Any]) -> List[RequestedItemSpec]:
+    """Translate a legacy exam `exp` dict (or native RequestedItemSpec dict) into RequestedItemSpec list."""
+    if not exp:
+        return []
+    if any(k in exp for k in ("family_code", "ced_mm", "shank_d_mm", "tool_material", "workpiece")):
+        return [RequestedItemSpec.model_validate(exp)]
+
+    grp_map = {
+        "PLY": {"workpiece": "plywood"},
+        "MDF": {"workpiece": "mdf"},
+        "ALU": {"workpiece": "aluminum", "family_code": "ALEM", "flutes": 1},
+        "ACR": {"workpiece": "acrylic", "family_code": "ALEM", "flutes": 1},
+        "WOOD": {"workpiece": "natural_wood", "tool_material": "HSS"},
+        "HSS": {"tool_material": "HSS"},
+        "CUT": {"family_code": "EM"},
+        "ARDIN": {"brand_or_alloy": "AD"},
+        "AD": {"brand_or_alloy": "AD"},
+        "FINE": {"family_code": "RE"},
+        "ROUGH": {"family_code": "REM"},
+        "SURF": {"family_code": "SURFACING"},
+        "COLL": {"family_code": "COLLET"},
+        "COLLET": {"family_code": "COLLET"},
+        "V": {"family_code": "V"},
+        "SBN": {"family_code": "SBN"},
+        "BB": {"family_code": "BB"},
+        "BN": {"family_code": "BN"},
+        "TBN": {"family_code": "TBN"},
+        "TEM": {"family_code": "TEM"},
+        "EM": {"family_code": "EM"},
+        "FEM": {"family_code": "FEM"},
+        "SEM": {"family_code": "SEM"},
+        "REM": {"family_code": "REM"},
+        "ALEM": {"family_code": "ALEM"},
+        "PROFILE": {"family_code": "PROFILE"},
+    }
+    base: Dict[str, Any] = {}
+    raw_grp = str(exp.get("grp") or "").upper()
+    if raw_grp:
+        first_token = raw_grp.split("|")[0].strip()
+        if first_token in grp_map:
+            base.update(grp_map[first_token])
+        elif first_token:
+            base["family_code"] = first_token
+
+    fams = exp.get("fams")
+    if isinstance(fams, list) and fams and "family_code" not in base:
+        base["family_code"] = str(fams[0])
+
+    if exp.get("mat") or exp.get("only_mat"):
+        m = str(exp.get("mat") or exp.get("only_mat")).upper()
+        if m in ("C", "HSS", "CW", "TCT", "CM"):
+            base["tool_material"] = m
+    if exp.get("shank") is not None:
+        val = exp["shank"]
+        base["shank_d_mm"] = float(val[0] if isinstance(val, list) else val)
+    if exp.get("cel") is not None:
+        val = exp["cel"]
+        base["cel_mm"] = float(val[0] if isinstance(val, list) else val)
+    elif exp.get("cel_min") is not None:
+        base["cel_mm"] = float(exp["cel_min"])
+        base["sort_preference"] = "longest_cel"
+    if exp.get("oal") is not None:
+        val = exp["oal"]
+        base["oal_mm"] = float(val[0] if isinstance(val, list) else val)
+    if exp.get("flutes") is not None:
+        base["flutes"] = int(exp["flutes"])
+    if exp.get("ang") is not None:
+        base["angle_deg"] = float(exp["ang"])
+    if exp.get("cut"):
+        base["milling_direction"] = str(exp["cut"]).upper()
+
+    ced = exp.get("ced")
+    if isinstance(ced, list) and ced:
+        return [RequestedItemSpec(**{**base, "ced_mm": float(c)}) for c in ced]
+    if ced is not None:
+        base["ced_mm"] = float(ced)
+    return [RequestedItemSpec(**base)] if base else []

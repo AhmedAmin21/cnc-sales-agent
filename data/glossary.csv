@@ -1,0 +1,81 @@
+term,category,canonical_value,notes
+هندسة,greeting,customer_greeting,Natural Egyptian Arabic greeting
+فندم,greeting,polite_address,Polite Egyptian Arabic address
+اندميل,family,EM/FEM/SEM,End mill / cutting bit (بنطة قطع)
+إندميل,family,EM/FEM/SEM,End mill / cutting bit
+اند ميل,family,EM/FEM/SEM,End mill / cutting bit
+اند مل,family,EM/FEM/SEM,End mill / cutting bit
+عدل,family,SEM,Straight flute end mill (سن عدل)
+عدلة,family,SEM,Straight flute end mill (سن عدل)
+سن عدل,family,SEM,Straight flute end mill
+حلزوني,family,FEM/EM,Spiral end mill (بنطة حلزونية)
+حلزونية,family,FEM/EM,Spiral end mill
+ريشة,attribute,flutes,Number of flutes / cutting edges (1F/2F/3F)
+حد,attribute,flutes,Cutting edge / flute (1F/2F/3F)
+سن واحد,attribute,flutes=1,Single flute (1F) — acrylic / aluminum / PVC
+ريشة واحدة,attribute,flutes=1,Single flute (1F)
+كعب,attribute,shank_d_mm,Shank diameter (قطر الساق)
+ساق,attribute,shank_d_mm,Shank diameter
+سلاح,attribute,cel_mm,Cutting edge / flute length (طول الجزء القاطع)
+حد القطع,attribute,cel_mm,Cutting edge / flute length (e.g. حد القطع 35 = cel 35 mm)
+طول,attribute,oal_or_cel,Up to 10 (e.g. 7.5 / 8 / 10) = OAL in cm (75/80/100 mm); 17 / 22 on small end mills = flute length (cel) in mm
+تخانة,attribute,ced_mm_or_thickness,Cutting diameter (or board thickness depending on context)
+قطر,attribute,ced_mm,Cutting diameter
+صلب,tool_material,HSS,High Speed Steel (HSS) — preferred for natural wood / زان
+كربيد,tool_material,C,Solid Carbide (تنجستن كربيد مصمت) — preferred for MDF / acrylic / aluminum
+كربيد صلب,ambiguous_material,CLARIFY_C_OR_HSS,Customer said both — ask: كربيد ولا صلب؟ وهتشتغل MDF ولا زان؟
+أردين,brand,AD,Ardin — brazed carbide on steel body (CW/TCT), usually shank 12.7, economical, great for MDF
+اردين,brand,AD,Ardin — brazed carbide on steel body, usually shank 12.7
+تايدواي,brand,TW,Tideway — brazed carbide on steel body (same class as Ardin)
+توم,brand,TOM,Tom — brazed carbide on steel body (same class as Ardin)
+ضهر حية,family,BB,Snake-back / bird-mouth molding bit (حلية ضهر حية)
+حلية,family,PROFILE,Molding / profile bit for doors, windows, frames
+حلايا,family,PROFILE,Molding / profile bits (plural)
+حليه,family,PROFILE,Molding / profile bit
+نص كورة,family,SBN,Core box / straight ball nose bit
+نص دايرة,family,SBN,Core box / half-round bit
+بولنوز,family,BN,Ball nose bit (3D carving / finishing)
+بلنوز,family,BN,Ball nose bit
+بول نوز,family,BN,Ball nose bit
+كورة,family,BN,Ball nose bit
+فنش,family,BN/TBN,3D finishing ball nose
+تنعيم,family,TBN/RE,Fine tapered ball nose for 3D finishing (1/1.5/2/3 mm, shank 8, OAL 8 or 10 cm)
+مسلوب,family,TBN/TEM,Tapered bit (مسلوبة)
+مسلوبة,family,TBN/TEM,Tapered bit
+تكسير,family,REM,Roughing serrated end mill (بنطة تكسير مشرشرة)
+مشرشرة,family,REM/RBN,Serrated roughing bit
+مسح,family,SURFACING,Wide surfacing / spoilboard bit (CW-SEM 16 to 50 mm, shank 12.7)
+مسح أرضية,family,SURFACING,Wide surfacing bit (16-50 mm, shank 12.7)
+ارضيه,family,SURFACING,Surfacing bit; note: '12 ارضيه' means Ardin 12 mm
+أرضية,family,SURFACING,Surfacing bit
+اب اند داون,milling_direction,UM&DM,Compression (Up & Down) spiral bit for double-sided melamine/veneer boards
+أب داون,milling_direction,UM&DM,Compression (Up & Down) spiral bit
+فوق وتحت,milling_direction,UM&DM,Compression (Up & Down) spiral bit
+U&D,milling_direction,UM&DM,Compression (Up & Down) spiral bit
+مبرد,family,BEM,Burr / rasp end mill (large for plywood/wood layers; small for kitchen fiber/PCB/aluminum trim)
+تخريم,family,DRILL,Drilling bit (vertical Z plunge only)
+مفصلات,family,HB,35 mm hinge boring bit
+كولت,family,COLLET,ER collet (ER16/ER20/ER25/ER32)
+نص بوصة,unit_rule,12.7,Half inch = 12.7 mm (كولت نص بوصة)
+كعب 12,unit_rule,12_or_12.7,Customers often say 12 meaning 12.7 mm (especially for Ardin/V/surfacing); clarify metric 12 vs inch 12.7 when both exist
+ربع بوصة,unit_rule,6.35,Quarter inch = 6.35 mm
+تمن بوصة,unit_rule,3.175,Eighth inch = 3.175 mm
+كنتر,workpiece,plywood,Plywood (كونتر) — 3-flute carbide 5 or 6 mm
+كونتر,workpiece,plywood,Plywood
+أبلكاش,workpiece,plywood,Plywood
+زان,workpiece,natural_wood,Beech / natural wood — HSS preferred; never recommend carbide MDF bits for زان
+أرو,workpiece,natural_wood,Oak / hard natural wood — HSS preferred
+خشب طبيعي,workpiece,natural_wood,Natural wood — HSS preferred
+المونتال,workpiece,aluminum,Aluminum (common typo for ألومنيوم)
+اليمنتال,workpiece,aluminum,Aluminum (common typo for ألومنيوم)
+الوميتال,workpiece,aluminum,Aluminum / Alumetal
+ألومنيوم,workpiece,aluminum,Aluminum — 1F carbide (ALEM)
+كلادينج,workpiece,cladding,ACP cladding — ALEM for cutting, ALV for V-grooving
+أكريليك,workpiece,acrylic,Acrylic — 1F carbide (ALEM), smallest 1.5 mm
+اكريليك,workpiece,acrylic,Acrylic
+سيمنت بورد,workpiece,cement_board,Cement board — Ardin 8 or 9.5 mm
+سلاح طويل,modifier,longest_cel,Sort longest cutting edge length (cel) first
+أطول,modifier,longest_cel,Sort longest cutting edge length (cel) first
+أكبر قطر,modifier,largest_ced,Answer with the largest available diameter first (not smallest)
+أكبر حاجة,modifier,largest_ced,Answer with the largest available size first
+number_before_type,syntax_rule,quantity,"A number before the bit type is quantity, e.g. '3 اند ميل 6 مل' = quantity 3 of 6 mm end mill"

@@ -1,0 +1,997 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CNC Leaders — WhatsApp Sales Agent Test Simulator</title>
+  <style>
+    :root {
+      --wa-header: #008069;
+      --wa-header-dark: #006653;
+      --wa-bg: #efeae2;
+      --wa-out: #d9fdd3;
+      --wa-in: #ffffff;
+      --wa-text: #111b21;
+      --wa-muted: #667781;
+      --wa-border: #d1d7db;
+      --panel-bg: #0f172a;
+      --panel-card: #1e293b;
+      --panel-border: #334155;
+      --panel-text: #e2e8f0;
+      --panel-muted: #94a3b8;
+      --accent: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", Tahoma, Arial, sans-serif;
+      height: 100vh;
+      overflow: hidden;
+      background: #111b21;
+      color: var(--wa-text);
+    }
+
+    .app-shell {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      direction: ltr;
+    }
+
+    /* LEFT PANEL: Collapsible Trace & Feedback Inspector */
+    .trace-panel {
+      width: 440px;
+      min-width: 340px;
+      max-width: 52vw;
+      background: var(--panel-bg);
+      color: var(--panel-text);
+      border-right: 1px solid var(--panel-border);
+      display: flex;
+      flex-direction: column;
+      transition: width 0.2s ease, min-width 0.2s ease;
+      overflow: hidden;
+    }
+    .trace-panel.collapsed {
+      width: 0;
+      min-width: 0;
+      border-right: none;
+    }
+
+    .trace-header {
+      padding: 12px 14px;
+      background: #0b1220;
+      border-bottom: 1px solid var(--panel-border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .trace-header h2 {
+      font-size: 14px;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+    .session-cost-pill {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.15);
+      color: #34d399;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font-family: ui-monospace, Consolas, monospace;
+      white-space: nowrap;
+    }
+
+    .trace-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .trace-empty {
+      color: var(--panel-muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 36px 16px;
+      line-height: 1.6;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .metric-box {
+      background: var(--panel-card);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      padding: 7px 9px;
+    }
+    .metric-label {
+      font-size: 10px;
+      color: var(--panel-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .metric-val {
+      font-size: 13px;
+      font-weight: 600;
+      margin-top: 2px;
+      font-family: ui-monospace, Consolas, monospace;
+      color: #f8fafc;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: ui-monospace, Consolas, monospace;
+    }
+    .badge-ok { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
+    .badge-fp { background: rgba(56, 189, 248, 0.18); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); }
+    .badge-warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+    .badge-err { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+
+    details.trace-section {
+      background: var(--panel-card);
+      border: 1px solid var(--panel-border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    details.trace-section summary {
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      color: #f1f5f9;
+      background: rgba(15, 23, 42, 0.45);
+    }
+    details.trace-section pre {
+      padding: 9px 10px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #cbd5e1;
+      overflow-x: auto;
+      max-height: 240px;
+      font-family: ui-monospace, Consolas, monospace;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .feedback-bar {
+      padding: 10px 12px;
+      background: #0b1220;
+      border-top: 1px solid var(--panel-border);
+      display: flex;
+      gap: 8px;
+    }
+    .fb-btn {
+      flex: 1;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--panel-border);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .fb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .fb-btn-fail {
+      background: rgba(239, 68, 68, 0.16);
+      color: #fca5a5;
+      border-color: rgba(239, 68, 68, 0.45);
+    }
+    .fb-btn-fail:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); }
+    .fb-btn-lesson {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.45);
+    }
+    .fb-btn-lesson:hover:not(:disabled) { background: rgba(245, 158, 11, 0.28); }
+
+    /* RIGHT PANEL: Realistic WhatsApp Simulator */
+    .chat-pane {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      background: var(--wa-bg);
+      position: relative;
+      min-width: 0;
+    }
+
+    .wa-topbar {
+      background: var(--wa-header);
+      color: #ffffff;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+      z-index: 2;
+    }
+    .wa-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      direction: rtl;
+    }
+    .wa-avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      background: #25d366;
+      color: #064e3b;
+      font-weight: 800;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wa-title { font-size: 15px; font-weight: 700; }
+    .wa-sub { font-size: 11px; opacity: 0.88; }
+
+    .wa-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .wa-select {
+      background: rgba(255, 255, 255, 0.15);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.3);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+      max-width: 230px;
+      cursor: pointer;
+    }
+    .wa-select option { color: #111b21; background: #ffffff; }
+    .wa-btn {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .wa-btn:hover { background: rgba(255, 255, 255, 0.26); }
+    .session-tag {
+      font-size: 11px;
+      font-family: ui-monospace, Consolas, monospace;
+      opacity: 0.85;
+      padding: 3px 6px;
+      background: rgba(0, 0, 0, 0.18);
+      border-radius: 4px;
+    }
+
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      direction: rtl;
+      background-color: var(--wa-bg);
+      background-image: radial-gradient(rgba(17, 27, 33, 0.05) 1px, transparent 1px);
+      background-size: 18px 18px;
+    }
+
+    .msg-row {
+      display: flex;
+      flex-direction: column;
+      max-width: 76%;
+    }
+    .msg-row.outgoing { align-self: flex-start; }
+    .msg-row.incoming { align-self: flex-end; }
+
+    .bubble {
+      padding: 8px 12px 6px 12px;
+      border-radius: 10px;
+      font-size: 14.5px;
+      line-height: 1.55;
+      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.1);
+      position: relative;
+      word-wrap: break-word;
+    }
+    .msg-row.outgoing .bubble {
+      background: var(--wa-out);
+      border-top-right-radius: 2px;
+    }
+    .msg-row.incoming .bubble {
+      background: var(--wa-in);
+      border-top-left-radius: 2px;
+      cursor: pointer;
+      border: 2px solid transparent;
+      transition: border-color 0.15s;
+    }
+    .msg-row.incoming .bubble:hover { border-color: rgba(0, 128, 105, 0.35); }
+    .msg-row.incoming .bubble.selected { border-color: var(--wa-header); }
+
+    .bubble-images {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .bubble-img-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      overflow: hidden;
+      max-width: 220px;
+    }
+    .bubble-img-card img {
+      display: block;
+      width: 100%;
+      max-height: 180px;
+      object-fit: cover;
+      cursor: zoom-in;
+      background: #f1f5f9;
+    }
+    .bubble-img-caption {
+      padding: 4px 8px;
+      font-size: 11px;
+      color: var(--wa-muted);
+    }
+    .img-fallback {
+      padding: 14px 10px;
+      font-size: 11px;
+      color: var(--wa-muted);
+      text-align: center;
+      background: #f1f5f9;
+    }
+
+    .bubble-meta {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      margin-top: 4px;
+      font-size: 10.5px;
+      color: var(--wa-muted);
+      direction: ltr;
+    }
+    .latency-pill {
+      background: rgba(0, 128, 105, 0.09);
+      color: #006653;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 10px;
+    }
+    .ticks { color: #53bdeb; font-weight: 700; }
+
+    .typing-row {
+      align-self: flex-end;
+      background: #ffffff;
+      padding: 8px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      color: var(--wa-muted);
+      box-shadow: 0 1px 1px rgba(0, 0, 0, 0.08);
+      display: none;
+    }
+    .typing-row.active { display: inline-flex; align-items: center; gap: 6px; }
+    .dot {
+      width: 6px; height: 6px; border-radius: 50%; background: var(--wa-header);
+      animation: bounce 1.2s infinite ease-in-out;
+    }
+    .dot:nth-child(2) { animation-delay: 0.2s; }
+    .dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes bounce {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+
+    .wa-inputbar {
+      background: #f0f2f5;
+      padding: 10px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-top: 1px solid var(--wa-border);
+      direction: rtl;
+    }
+    .wa-input {
+      flex: 1;
+      border: 1px solid #d1d7db;
+      border-radius: 22px;
+      padding: 10px 16px;
+      font-size: 14.5px;
+      outline: none;
+      background: #ffffff;
+      font-family: inherit;
+    }
+    .wa-input:focus { border-color: var(--wa-header); }
+    .wa-send {
+      background: var(--wa-header);
+      color: #ffffff;
+      border: none;
+      border-radius: 50%;
+      width: 42px;
+      height: 42px;
+      font-size: 17px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .wa-send:hover { background: var(--wa-header-dark); }
+    .wa-send:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* MODALS (Feedback & Image Lightbox) */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: #1e293b;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 12px;
+      width: 100%;
+      max-width: 460px;
+      padding: 18px;
+      direction: ltr;
+    }
+    .modal-card h3 { font-size: 15px; margin-bottom: 6px; }
+    .modal-card p.hint { font-size: 12px; color: #94a3b8; margin-bottom: 12px; }
+    .form-group { margin-bottom: 10px; }
+    .form-group label { display: block; font-size: 12px; color: #cbd5e1; margin-bottom: 4px; }
+    .form-group input, .form-group select, .form-group textarea {
+      width: 100%;
+      background: #0f172a;
+      color: #f8fafc;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    .modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .btn-cancel {
+      background: transparent; color: #cbd5e1; border: 1px solid #475569;
+      padding: 7px 12px; border-radius: 6px; cursor: pointer;
+    }
+    .btn-submit {
+      background: #10b981; color: #052e16; font-weight: 700; border: none;
+      padding: 7px 14px; border-radius: 6px; cursor: pointer;
+    }
+
+    .lightbox-img {
+      max-width: 90vw;
+      max-height: 85vh;
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      left: 20px;
+      background: #10b981;
+      color: #052e16;
+      font-weight: 700;
+      font-size: 12.5px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+      display: none;
+      z-index: 100;
+    }
+    .toast.show { display: block; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- LEFT: Collapsible Live Trace & Owner Feedback Panel -->
+    <aside class="trace-panel" id="tracePanel">
+      <div class="trace-header">
+        <h2>Live Trace & Feedback</h2>
+        <span class="session-cost-pill" id="sessionCostPill">Session: $0.0000 · 0 tok</span>
+      </div>
+      <div class="trace-body" id="traceBody">
+        <div class="trace-empty">
+          Send a message on the right, then click any assistant bubble to inspect:<br />
+          Stage 1 Reader JSON · SessionState · Stage 2 Matcher & Live ERPNext · Stage 3 Writer & Scoped Guard · Latency & USD Cost.
+        </div>
+      </div>
+      <div class="feedback-bar">
+        <button class="fb-btn fb-btn-fail" id="btnEvalFailure" disabled onclick="openFailureModal()">
+          Save Turn as Eval Failure
+        </button>
+        <button class="fb-btn fb-btn-lesson" id="btnProposeLesson" disabled onclick="openLessonModal()">
+          Propose Lesson
+        </button>
+      </div>
+    </aside>
+
+    <!-- RIGHT: Main WhatsApp-Style Chat Simulator -->
+    <main class="chat-pane">
+      <header class="wa-topbar">
+        <div class="wa-controls">
+          <button class="wa-btn" onclick="toggleTracePanel()">Trace Panel</button>
+          <button class="wa-btn" onclick="resetChat()">محادثة جديدة (Reset)</button>
+          <button class="wa-btn" onclick="exportChat('json')" title="Download full chat + trace metrics as JSON">⬇ JSON</button>
+          <button class="wa-btn" onclick="exportChat('md')" title="Download readable chat + metrics report as Markdown">⬇ MD</button>
+          <select class="wa-select" id="quickPrompts" onchange="applyQuickPrompt(this)">
+            <option value="">⚡ Quick Test Prompts...</option>
+            <option value="عايز بنطة للألومنيوم 1 ريشة 3 مم 4 مم 6 مم">Aluminum 1F 3/4/6 mm</option>
+            <option value="بكام البنطة ال 6 ملي سلاح 25 وصورها">Follow-up: 6mm CEL 25 + photo</option>
+            <option value="محتاج 20 بنطه صلب">HSS 20 bits (Turn 1)</option>
+            <option value="٦ كعب ٨ طول ٧.٥">HSS 6 shank 8 OAL 7.5 (Turn 2)</option>
+            <option value="يا هندسة البنطة اتكسرت مني في الـ MDF بعد نص ساعة شغل">Broken bit in MDF (A09)</option>
+            <option value="البنطة بتسخن جداً وبتطلع دخان كثيف وفيه شرار">Smoke & sparks safety (A10)</option>
+            <option value="عنوانكم فين ومواعيد الشغل إمتى؟">Location & hours (Fast-Path)</option>
+          </select>
+          <span class="session-tag" id="sessionTag"></span>
+        </div>
+        <div class="wa-brand">
+          <div class="wa-avatar">CNC</div>
+          <div>
+            <div class="wa-title">الرواد — مبيعات بنط الـ CNC</div>
+            <div class="wa-sub">متصل الآن · Live ERPNext + 3-Stage Agent</div>
+          </div>
+        </div>
+      </header>
+
+      <section class="chat-messages" id="chatMessages">
+        <div class="typing-row" id="typingRow">
+          <span>يكتب الآن</span>
+          <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        </div>
+      </section>
+
+      <form class="wa-inputbar" onsubmit="sendMessage(event)">
+        <input
+          type="text"
+          class="wa-input"
+          id="msgInput"
+          placeholder="اكتب رسالة العميل بالمصري..."
+          autocomplete="off"
+          required
+        />
+        <button type="submit" class="wa-send" id="sendBtn" title="إرسال">➤</button>
+      </form>
+    </main>
+  </div>
+
+  <!-- Modal: Save Turn as Eval Failure -->
+  <div class="modal-backdrop" id="failureModal">
+    <div class="modal-card">
+      <h3>Save Turn as Eval Failure</h3>
+      <p class="hint">Appends to <code>evals/pending_failures.jsonl</code>. Frozen <code>dev_asks.jsonl</code> and <code>held_out_asks.jsonl</code> are never modified.</p>
+      <div class="form-group">
+        <label>What went wrong? (Required)</label>
+        <textarea id="failNote" rows="3" placeholder="e.g., Showed wrong shank or asked redundant question..."></textarea>
+      </div>
+      <div class="form-group">
+        <label>Expected behavior</label>
+        <textarea id="failExpected" rows="2" placeholder="e.g., Should show 6mm shank 8 prices directly"></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeModals()">Cancel</button>
+        <button class="btn-submit" onclick="submitFailure()">Save Failure</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Propose Vocabulary / Fact Lesson -->
+  <div class="modal-backdrop" id="lessonModal">
+    <div class="modal-card">
+      <h3>Propose Vocabulary / Fact Lesson</h3>
+      <p class="hint">Writes a pending YAML card to <code>data/lessons/pending/</code>. <strong>Never auto-activated</strong> in runtime without explicit owner approval.</p>
+      <div class="form-group">
+        <label>Lesson Kind</label>
+        <select id="lessonKind">
+          <option value="vocabulary">Vocabulary / Workshop Slang</option>
+          <option value="rule">Selection / Dialog Rule</option>
+          <option value="company_fact">Company Fact / Policy</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Term or Topic (Required)</label>
+        <input id="lessonTerm" type="text" placeholder="e.g., كعب نص بوصة / مواعيد رمضان" />
+      </div>
+      <div class="form-group">
+        <label>Approved Meaning / Value (Required)</label>
+        <textarea id="lessonValue" rows="2" placeholder="e.g., shank_d_mm = 12.7 mm"></textarea>
+      </div>
+      <div class="form-group">
+        <label>Owner Note (Optional)</label>
+        <input id="lessonNote" type="text" placeholder="Context from this chat..." />
+      </div>
+      <div class="modal-actions">
+        <button class="btn-cancel" onclick="closeModals()">Cancel</button>
+        <button class="btn-submit" onclick="submitLesson()">Propose Lesson</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Image Lightbox -->
+  <div class="modal-backdrop" id="lightboxModal" onclick="closeModals()">
+    <img id="lightboxImg" class="lightbox-img" src="" alt="Product Image" />
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let sessionId = "wa_" + Math.random().toString(36).slice(2, 9);
+    let turns = []; // { user, resp, trace }
+    let selectedTurnIdx = -1;
+    let cumulativeCost = 0;
+    let cumulativeTokens = 0;
+
+    function updateSessionUI() {
+      document.getElementById("sessionTag").textContent = sessionId;
+      document.getElementById("sessionCostPill").textContent =
+        `Session: $${cumulativeCost.toFixed(4)} · ${cumulativeTokens} tok`;
+    }
+    updateSessionUI();
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 3200);
+    }
+
+    function toggleTracePanel() {
+      document.getElementById("tracePanel").classList.toggle("collapsed");
+    }
+
+    function exportChat(fmt) {
+      if (!turns.length) return showToast("Send at least 1 message before exporting.");
+      const url = `/export/${encodeURIComponent(sessionId)}?format=${encodeURIComponent(fmt)}`;
+      window.open(url, "_blank");
+      showToast(`Exporting ${sessionId} (${fmt.toUpperCase()})...`);
+    }
+
+    function applyQuickPrompt(sel) {
+      if (!sel.value) return;
+      const inp = document.getElementById("msgInput");
+      inp.value = sel.value;
+      inp.focus();
+      sel.value = "";
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    // Safe WhatsApp Markdown renderer (*bold*, _italic_, line breaks)
+    function renderWhatsAppMarkdown(text) {
+      let safe = escapeHtml(text);
+      safe = safe.replace(/\*([^*\n]+)\*/g, "<strong>$1</strong>");
+      safe = safe.replace(/_([^_\n]+)_/g, "<em>$1</em>");
+      safe = safe.replace(/\n/g, "<br>");
+      return safe;
+    }
+
+    function formatTime() {
+      const d = new Date();
+      return d.toLocaleTimeString("ar-EG", { hour: "2-digit", minute: "2-digit" });
+    }
+
+    function appendOutgoing(text) {
+      const container = document.getElementById("chatMessages");
+      const typing = document.getElementById("typingRow");
+      const row = document.createElement("div");
+      row.className = "msg-row outgoing";
+      row.innerHTML = `
+        <div class="bubble">
+          <div>${renderWhatsAppMarkdown(text)}</div>
+          <div class="bubble-meta">
+            <span>${formatTime()}</span>
+            <span class="ticks">✓✓</span>
+          </div>
+        </div>
+      `;
+      container.insertBefore(row, typing);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function appendIncomingTurn(turnIdx, resp) {
+      const container = document.getElementById("chatMessages");
+      const typing = document.getElementById("typingRow");
+      const bubbles = resp.bubbles && resp.bubbles.length ? resp.bubbles : ["(empty reply)"];
+      const images = resp.images || [];
+      const sec = ((resp.total_latency_ms || 0) / 1000).toFixed(1);
+      const latLabel = resp.fast_path ? `${sec}s · Fast-Path` : `${sec}s`;
+
+      bubbles.forEach((bText, idx) => {
+        const row = document.createElement("div");
+        row.className = "msg-row incoming";
+        const isLast = idx === bubbles.length - 1;
+        let imagesHtml = "";
+        if (idx === 0 && images.length > 0) {
+          const cards = images.map((im) => `
+            <div class="bubble-img-card">
+              <img
+                src="${escapeHtml(im.url)}"
+                alt="${escapeHtml(im.label_ar || im.sku)}"
+                onclick="event.stopPropagation(); openLightbox('${escapeHtml(im.url)}')"
+                onerror="this.outerHTML='<div class=img-fallback>تعذر تحميل الصورة</div>'"
+              />
+              <div class="bubble-img-caption">${escapeHtml(im.label_ar || "")}</div>
+            </div>
+          `).join("");
+          imagesHtml = `<div class="bubble-images">${cards}</div>`;
+        }
+
+        const bubbleEl = document.createElement("div");
+        bubbleEl.className = "bubble";
+        bubbleEl.dataset.turnIdx = String(turnIdx);
+        bubbleEl.onclick = () => selectTurn(turnIdx);
+        bubbleEl.innerHTML = `
+          <div>${renderWhatsAppMarkdown(bText)}</div>
+          ${imagesHtml}
+          <div class="bubble-meta">
+            ${isLast ? `<span class="latency-pill">${latLabel}</span>` : ""}
+            <span>${formatTime()}</span>
+          </div>
+        `;
+        row.appendChild(bubbleEl);
+        container.insertBefore(row, typing);
+      });
+      container.scrollTop = container.scrollHeight;
+    }
+
+    async function sendMessage(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgInput");
+      const btn = document.getElementById("sendBtn");
+      const text = inp.value.trim();
+      if (!text) return;
+
+      inp.value = "";
+      inp.disabled = true;
+      btn.disabled = true;
+      appendOutgoing(text);
+      document.getElementById("typingRow").classList.add("active");
+      document.getElementById("chatMessages").scrollTop = document.getElementById("chatMessages").scrollHeight;
+
+      try {
+        const res = await fetch("/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: sessionId, message: text }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        // Fetch latest SQLite trace for this turn
+        let traceObj = null;
+        try {
+          const trRes = await fetch(`/traces/${encodeURIComponent(sessionId)}?limit=5`);
+          if (trRes.ok) {
+            const trJson = await trRes.json();
+            traceObj = (trJson.traces || []).find((t) => t.id === data.trace_id) || (trJson.traces || [])[0] || null;
+          }
+        } catch (_) {}
+
+        cumulativeCost += (data.usage && data.usage.cost_usd) || 0;
+        cumulativeTokens += (data.usage && data.usage.total_tokens) || 0;
+        updateSessionUI();
+
+        const turnIdx = turns.length;
+        turns.push({ user: text, resp: data, trace: traceObj });
+        appendIncomingTurn(turnIdx, data);
+        selectTurn(turnIdx);
+      } catch (err) {
+        showToast("Connection error: " + err.message);
+      } finally {
+        document.getElementById("typingRow").classList.remove("active");
+        inp.disabled = false;
+        btn.disabled = false;
+        inp.focus();
+      }
+    }
+
+    function selectTurn(idx) {
+      selectedTurnIdx = idx;
+      document.querySelectorAll(".msg-row.incoming .bubble").forEach((el) => {
+        el.classList.toggle("selected", Number(el.dataset.turnIdx) === idx);
+      });
+      document.getElementById("btnEvalFailure").disabled = false;
+      document.getElementById("btnProposeLesson").disabled = false;
+
+      const t = turns[idx];
+      const r = t.resp;
+      const tr = t.trace || {};
+      const guardClass =
+        r.guard_status === "passed" || r.guard_status === "fast_path"
+          ? "badge-ok"
+          : r.guard_status === "sanitized"
+          ? "badge-warn"
+          : "badge-err";
+
+      const stateSnap = (tr.state_diff_json && tr.state_diff_json.session_state) || tr.state_diff_json || {};
+      const body = document.getElementById("traceBody");
+      body.innerHTML = `
+        <div class="badge-row">
+          <span class="badge ${guardClass}">Guard: ${escapeHtml(r.guard_status)}</span>
+          ${r.fast_path ? '<span class="badge badge-fp">Fast-Path</span>' : ''}
+          <span class="badge badge-ok">Rule: ${escapeHtml(r.dialog_rule_fired || "-")}</span>
+          ${r.trace_id ? `<span class="badge badge-fp">Trace #${r.trace_id}</span>` : ""}
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-box">
+            <div class="metric-label">Total Latency</div>
+            <div class="metric-val">${Math.round(r.total_latency_ms || 0)} ms</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Reader / ERP / Writer</div>
+            <div class="metric-val">${Math.round(r.reader_latency_ms || 0)} / ${Math.round(r.erp_latency_ms || 0)} / ${Math.round(r.writer_latency_ms || 0)}</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-label">Turn Cost / Tokens</div>
+            <div class="metric-val">$${((r.usage && r.usage.cost_usd) || 0).toFixed(4)} (${(r.usage && r.usage.total_tokens) || 0})</div>
+          </div>
+        </div>
+
+        <details class="trace-section" open>
+          <summary>Stage 1: AI Reader JSON</summary>
+          <pre>${escapeHtml(JSON.stringify(tr.reader_json || {}, null, 2))}</pre>
+        </details>
+
+        <details class="trace-section" open>
+          <summary>SessionState Snapshot</summary>
+          <pre>${escapeHtml(JSON.stringify(stateSnap, null, 2))}</pre>
+        </details>
+
+        <details class="trace-section">
+          <summary>Stage 2: Matcher & Live ERPNext</summary>
+          <pre>${escapeHtml(JSON.stringify(tr.matcher_erp_json || {}, null, 2))}</pre>
+        </details>
+
+        <details class="trace-section">
+          <summary>Stage 3: Writer (Raw vs Checked) & Guard</summary>
+          <pre>${escapeHtml(JSON.stringify({
+            guard_status: r.guard_status,
+            guard_rejections: r.guard_rejections,
+            raw_writer: tr.raw_writer_json || null,
+            checked_reply: tr.checked_reply_json || { bubbles: r.bubbles, images: r.images },
+            error: r.error || null,
+          }, null, 2))}</pre>
+        </details>
+      `;
+    }
+
+    async function resetChat() {
+      try {
+        await fetch(`/session/${encodeURIComponent(sessionId)}/reset`, { method: "POST" });
+      } catch (_) {}
+      sessionId = "wa_" + Math.random().toString(36).slice(2, 9);
+      turns = [];
+      selectedTurnIdx = -1;
+      cumulativeCost = 0;
+      cumulativeTokens = 0;
+      updateSessionUI();
+
+      const container = document.getElementById("chatMessages");
+      const typing = document.getElementById("typingRow");
+      container.innerHTML = "";
+      container.appendChild(typing);
+      document.getElementById("traceBody").innerHTML =
+        '<div class="trace-empty">New session started. Send a message to inspect its live trace.</div>';
+      document.getElementById("btnEvalFailure").disabled = true;
+      document.getElementById("btnProposeLesson").disabled = true;
+      showToast("Session reset — ready for a fresh test!");
+    }
+
+    function openFailureModal() {
+      if (selectedTurnIdx < 0) return;
+      document.getElementById("failNote").value = "";
+      document.getElementById("failExpected").value = "";
+      document.getElementById("failureModal").classList.add("open");
+    }
+
+    function openLessonModal() {
+      if (selectedTurnIdx < 0) return;
+      document.getElementById("lessonTerm").value = "";
+      document.getElementById("lessonValue").value = "";
+      document.getElementById("lessonNote").value = "";
+      document.getElementById("lessonModal").classList.add("open");
+    }
+
+    function openLightbox(url) {
+      document.getElementById("lightboxImg").src = url;
+      document.getElementById("lightboxModal").classList.add("open");
+    }
+
+    function closeModals() {
+      document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.remove("open"));
+    }
+
+    async function submitFailure() {
+      const note = document.getElementById("failNote").value.trim();
+      if (!note) return showToast("Please describe what went wrong.");
+      const t = turns[selectedTurnIdx];
+      const res = await fetch("/feedback/eval-failure", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: sessionId,
+          trace_id: t.resp.trace_id,
+          user_message: t.user,
+          assistant_bubbles: t.resp.bubbles,
+          note: note,
+          expected_behavior: document.getElementById("failExpected").value.trim(),
+          trace_snapshot: t.trace,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        closeModals();
+        showToast(`Saved failure (${data.id}) -> ${data.file}`);
+      } else {
+        showToast("Error saving failure.");
+      }
+    }
+
+    async function submitLesson() {
+      const term = document.getElementById("lessonTerm").value.trim();
+      const val = document.getElementById("lessonValue").value.trim();
+      if (!term || !val) return showToast("Term and Meaning/Value are required.");
+      const t = turns[selectedTurnIdx];
+      const res = await fetch("/feedback/lesson", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kind: document.getElementById("lessonKind").value,
+          term_or_topic: term,
+          meaning_or_value: val,
+          note: document.getElementById("lessonNote").value.trim(),
+          source_message: t.user,
+          session_id: sessionId,
+          trace_id: t.resp.trace_id,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        closeModals();
+        showToast(`Proposed pending lesson -> ${data.file}`);
+      } else {
+        showToast("Error proposing lesson.");
+      }
+    }
+  </script>
+</body>
+</html>

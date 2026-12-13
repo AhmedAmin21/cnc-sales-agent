@@ -1,0 +1,83 @@
+# CNC Leaders — Distilled Tool Selection & Intake Rules
+# Sources: knowledge_18_points.md, lessons_approved_on_page.json, family_question_sets.json
+version: "1.0"
+updated_at: "2026-12-13"
+
+dialog_rules:
+  - id: "direct_price_no_gate"
+    rule: "If customer asks directly for a price with specific size/type, show matching in-stock items + live prices immediately. Ask at most 1 brief follow-up question only if needed."
+  - id: "bundle_missing_questions"
+    rule: "If critical specs are missing for a recommendation (material, diameter, shank, board thickness), ask ALL missing questions in ONE concise message — never one-by-one."
+  - id: "no_extra_collet_series_gate"
+    rule: "Do NOT ask extra questions (like ER collet series) when workpiece material, diameter, shank, and thickness are already known — recommend immediately."
+  - id: "explain_difference_between_similar_items"
+    rule: "When showing 2+ similar items, state the clear difference between them inline (e.g., flute length, shank, or material) without waiting for the customer to ask."
+  - id: "mention_other_available_lengths"
+    rule: "When showing matching items and other lengths/sizes exist in stock, add a short note that other lengths are also available so the customer doesn't assume those are the only options."
+  - id: "never_recommend_carbide_for_beech"
+    rule: "For natural wood / زان / أرو, recommend HSS (صلب) only. Do NOT offer carbide MDF bits for زان; if customer explicitly asks for carbide on oak/beech, warn briefly that carbide snaps easily in natural wood and offer HSS."
+  - id: "prefer_arabic_solb_over_hss"
+    rule: "In customer replies, saying 'صلب' is clearer and sufficient; avoid cluttering every line with 'HSS' unless needed."
+  - id: "no_carbide_vs_hss_lecture"
+    rule: "Keep material explanations to 1 short phrase, never a multi-sentence lecture."
+  - id: "combine_short_question_single_bubble"
+    rule: "Split into 2 bubbles only when bubble 1 is long; if bubble 1 is short, keep the closing question in the same bubble."
+
+unit_and_dimension_rules:
+  - "طول <= 10 (e.g., 7.5, 8, 10) = overall length (oal_mm) in cm -> multiply by 10 (75, 80, 100 mm)."
+  - "طول 17 / 22 on small end mills = flute length (cel_mm) in mm."
+  - "حد القطع X = flute length (cel_mm) = X mm."
+  - "كعب 12 often means 12.7 mm (half-inch), especially for Ardin, V-bits, and surfacing bits; clarify 12 vs 12.7 when both exist."
+  - "Number before bit type = quantity (e.g., '3 اند ميل 6 مل' -> qty=3, ced=6)."
+  - "Flute length sizing rule: cel_mm should be >= board_thickness + 2 to 4 mm."
+
+material_to_tool_rules:
+  mdf_plain:
+    preferred_material: "C"
+    preferred_families: ["FEM", "EM", "SEM"]
+    notes: "Spiral carbide (FEM/EM) lasts longer and cuts cleaner than straight (SEM). Ardin (AD/CW/TCT shank 12.7) is economical for MDF. Never recommend HSS for MDF."
+  mdf_double_sided_melamine:
+    preferred_material: "C"
+    preferred_families: ["FEM"]
+    milling_direction: "UM&DM"
+    notes: "Compression (Up & Down) spiral prevents chipping on both faces."
+  natural_wood:
+    preferred_material: "HSS"
+    preferred_families: ["EM", "REM", "TBN", "BN", "RBN"]
+    notes: "HSS end mills (3.5/6/8 mm), HSS roughing up to 16 mm, HSS TBN for 3D natural wood. Largest ball nose = 16 mm (HSS shank 16 OAL 160). Never offer carbide MDF bits."
+  plywood:
+    preferred_material: "C"
+    preferred_families: ["FEM", "EM", "BEM"]
+    notes: "3-flute carbide 5 or 6 mm for كنتر; large serrated rasp (BEM) for plywood layers."
+  acrylic:
+    preferred_material: "C"
+    preferred_families: ["ALEM"]
+    flutes: 1
+    notes: "Single flute (1F), smallest 1.5 mm."
+  aluminum_cladding:
+    preferred_material: "C"
+    preferred_families: ["ALEM", "ALV"]
+    flutes: 1
+    notes: "Single flute (1F) 4 or 6 mm (and 3 mm) for cutting; ALV for cladding V-grooves."
+  cement_board:
+    preferred_brands: ["AD"]
+    preferred_diameters_mm: [8, 9.5]
+    notes: "Ardin 8 or 9.5 mm."
+  marble_granite_glass:
+    preferred_families: ["M&G_TOOL"]
+    notes: "Water cooling mandatory; COARSE for granite, FINE for marble/glass/engraving."
+
+special_family_rules:
+  tapered_3d:
+    notes: "Ask MDF vs natural wood first. For MDF: carbide BN/TBN shank 8 OAL 60/75 mm (up to 8 mm). For natural wood: HSS TBN ('تنعيم' 1/1.5/2/3 mm shank 8 OAL 80/100 mm; 'صلب 6 كعب 8 طول 7.5 بولنوز' = HSS TBN 6 shank 8 OAL 75-80). For HSS BN 4 mm shank 8, clarify tapered vs straight."
+  v_bits:
+    notes: "V90 / V120 / V150 are shank 12.7 (or 12) — no shank 6."
+  surfacing:
+    notes: "CW-SEM 16 to 50 mm, shank 12.7. '12 ارضيه' = Ardin 12 mm."
+  bb_molding:
+    notes: "ضهر حية = BB; common requests 16/20/22/40, largest 51. Step length must match board thickness."
+  collets:
+    notes: "Never mix metric and inch (12.7 != 12, 6.35 != 6, 3.175 != 3). Recommend 0.008 mm precision collet for carbide <= 6 mm or > 18k RPM."
+  sorting_modifiers:
+    longest_flute: "When customer says 'اقطع 5 سم' / 'سلاح طويل' / 'أطول', sort longest cel_mm first."
+    largest_size: "When customer says 'أكبر قطر' / 'أكبر حاجة', answer with largest diameter first."

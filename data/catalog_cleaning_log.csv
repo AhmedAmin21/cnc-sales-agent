@@ -1,0 +1,335 @@
+﻿item_code,item_name,field,old_value,new_value,reason
+C-102895,C-V30-2F-D6-50-12-YK25,ced_mm,30.0,6.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-102895,C-V30-2F-D6-50-12-YK25,v_angle_deg,,30.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-102881,C-V45-2F-D6-50-12-YK25,ced_mm,45.0,6.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-102881,C-V45-2F-D6-50-12-YK25,v_angle_deg,,45.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-102874,C-TBN3-2F-D6-UM-50-22-A4.164-SH,oal_mm,55.0,50.0,توحيد الطول الكلي من item_name
+H-100450,HSS-REM6-3F-D6-UM-65-22-M42W,oal_mm,75.0,65.0,توحيد الطول الكلي من item_name
+C-100453,C-FEM10-2F-D10-DM-109-50-NV,flutes,3,2,توحيد عدد الريش من item_name
+C-102862/C-100110,C-TBN4-2F-D6-UM-60-30-A2-YK25/C-FEM6-2F-D6-UM&DM-50-25-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-102862/C-100110,C-TBN4-2F-D6-UM-60-30-A2-YK25/C-FEM6-2F-D6-UM&DM-50-25-YK25,family_code / ends,TBN,DOUBLE_ENDED (TBN+FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100375/C-100008,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-1F-D6-UM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-100375/C-100008,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-1F-D6-UM-50-22-YK25,family_code / ends,FEM,DOUBLE_ENDED (FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100375/C-100091,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-2F-D6-UM&DM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-100375/C-100091,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-2F-D6-UM&DM-50-22-YK25,family_code / ends,FEM,DOUBLE_ENDED (FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100482/C-100215,C-FEM6-2F-D6-DM-50-22- YK25/C-ALEM6-1F-D6-UM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-100482/C-100215,C-FEM6-2F-D6-DM-50-22- YK25/C-ALEM6-1F-D6-UM-50-22-YK25,family_code / ends,ALEM,DOUBLE_ENDED (FEM+ALEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-102861/C-100091,C-FEM5-2F-D6-DM-50-22-YK25A/C-FEM5-2F-D6-UM&DM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-102861/C-100091,C-FEM5-2F-D6-DM-50-22-YK25A/C-FEM5-2F-D6-UM&DM-50-22-YK25,family_code / ends,FEM,DOUBLE_ENDED (FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-102861/C-100215,C-FEM5-2F-D6-DM-50-22-YK25A/C-ALEM6-1F-D6-UM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-102861/C-100215,C-FEM5-2F-D6-DM-50-22-YK25A/C-ALEM6-1F-D6-UM-50-22-YK25,family_code / ends,ALEM,DOUBLE_ENDED (FEM+ALEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-102839,C-BN8-2F-D8-UM-60-32-CH,cel_mm,60.0,32.0,توحيد طول السلاح من item_name
+CW-101777,CW-V90/16-2F-D8-48-16-TOMGTR,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102095,CW-BB40-2F-D8-52-20-11-TOM,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-102006,CW-BB38-2F-D8-53-18-11-TOM GTR,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-102813,CW-CSRB8-V90°-2F-D8-64-28-T3-ALHAMD,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101755,CW-V90/32-2F-D8-55-20-TOMGTR,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+H-102824,HSS-RE1.5-2F-D10-100-50-A7-TG,ced_mm,10.0,1.5,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+ERSN-102815,ER20-SN,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERSN-102816,ER16-SN,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+EREX-102820,ER20-EX-20-150-HN,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+EREX-102819,ER20-EX-20-100-HN,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+EREX-102818,ER16-EX-D16-150-SN,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+EREX-102817,ER16-EX-D16-100-HN,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+H-102767,HSS-RE2-2F-D8-100-45-A7-M2-LEFT,rotation_direction,,LEFT,إضافة حقل اتجاه الدوران الشمال من item_name
+ERC-100145,ER25-Collet-D12,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100200,ER32-Collet-D8,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+SNW-101549,ER32-SNW,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+C-100627,C-FEM6-2F-D6-DM-55-25-ZJ,milling_direction,,DM,توحيد اتجاه طرد الرايش من item_name
+C-100627,C-FEM6-2F-D6-DM-55-25-ZJ,oal_mm,50.0,55.0,توحيد الطول الكلي من item_name
+EX-ER-100539,EXT-SHAFT-ER-20-150-تطويلة,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+C-102208/C-100109,C-TBN3-2F-D6-UM-60-30-A3-YK25/C-ALEM6-1F-D6-UM-50-25-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-102208/C-100109,C-TBN3-2F-D6-UM-60-30-A3-YK25/C-ALEM6-1F-D6-UM-50-25-YK25,family_code / ends,ALEM,DOUBLE_ENDED (TBN+ALEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100603/C-100110,C-BN6-2F-D6-UM-60-25-YK25/C-FEM6-2F-D6-UM&DM-50-25-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-100603/C-100110,C-BN6-2F-D6-UM-60-25-YK25/C-FEM6-2F-D6-UM&DM-50-25-YK25,family_code / ends,FEM,DOUBLE_ENDED (BN+FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100537,C-BN8-2F-D8-UM-54-25-25U+4°,ced_mm,54.0,8.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-100345,C-REM8-3F-D8-UM-76-25-21-25U,ced_mm,25.0,8.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+H-100330,HSS-RE5-2F-D8-70-30-A4-M2,taper_angle_deg,,4.0,توحيد زاوية السلب من item_name
+H-100329,HSS-RE4-2F-D8-70-30-A4.8-M2,taper_angle_deg,,4.8,توحيد زاوية السلب من item_name
+H-100328,HSS-TBN10-3F-D16-UM-200-140-A1.272-FOAM-G,recommended_materials_ar,الأخشاب الطبيعية وMDF والأكريليك,الفوم (FOAM),تصنيف بنطة الفوم بشكل صريح من item_name
+H-100327,HSS-EM16-3F-D16-UM-200-140-FOAM-G,recommended_materials_ar,الأخشاب الطبيعية وMDF,الفوم (FOAM),تصنيف بنطة الفوم بشكل صريح من item_name
+C-101233/C-100008,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-1F-D6-UM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-101233/C-100008,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-1F-D6-UM-50-22-YK25,family_code / ends,FEM,DOUBLE_ENDED (FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-101233/C-100090,C-FEM4-2F-D6-DM-50-19-YK25/C-ALEM5-1F-D6-UM-50-17-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-101233/C-100090,C-FEM4-2F-D6-DM-50-19-YK25/C-ALEM5-1F-D6-UM-50-17-YK25,family_code / ends,ALEM,DOUBLE_ENDED (FEM+ALEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-101233/C-100091,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-2F-D6-UM&DM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-101233/C-100091,C-FEM4-2F-D6-DM-50-19-YK25/C-FEM5-2F-D6-UM&DM-50-22-YK25,family_code / ends,FEM,DOUBLE_ENDED (FEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-101233/C-100215,C-FEM4-2F-D6-DM-50-19-YK25/C-ALEM6-1F-D6-UM-50-22-YK25,is_bundle -> is_double_ended,True,"is_bundle=False, is_double_ended=True",تصحيح تصنيف: بنطة برأسين وليست عرض/مجموعة (بقرار المالك)
+C-101233/C-100215,C-FEM4-2F-D6-DM-50-19-YK25/C-ALEM6-1F-D6-UM-50-22-YK25,family_code / ends,ALEM,DOUBLE_ENDED (FEM+ALEM),استخراج مواصفات الرأسين بدقة من item_name ومنع تداخلها مع بحث الرأس الواحد
+C-100109,C-ALEM6-1F-D6-UM-50-25-YK25,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+C-102715,C-FEM10-2F-D10-DM-109-42+4°-NV,cel_mm,,42.0,توحيد طول السلاح من item_name
+C-102686,C-FEM5-2F-D6-DM-51.5-22-YK25,cel_mm,25.0,22.0,توحيد طول السلاح من item_name
+TCT-100216,TCT-RSEM6-3F-D12.7-74-22-TG,flutes,2,3,توحيد عدد الريش من item_name
+TCT-100217,TCT-SEM6-3F-D12.7-74-22-TG,flutes,2,3,توحيد عدد الريش من item_name
+TCT-100005,TCT-SEM6-2F-D12.7-76-24-ZJ,oal_mm,,76.0,توحيد الطول الكلي من item_name
+TCT-100005,TCT-SEM6-2F-D12.7-76-24-ZJ,cel_mm,,24.0,توحيد طول السلاح من item_name
+ERC-102120,ER32-Collet-D4-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-101186,"ER32-Collet-D12.7-1/2""-0.008",er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-101290,ER32-Collet-D6-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-102119,"ER32-Collet-D3.175-1/8""-0.008",er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERHN-100179,ER32-HN-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERHN-100175,ER25-HN-0.008,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERHN-100115,ER20-HN-0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102122,ER32-Collet-D12-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-102121,ER32-Collet-D8-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-101185,"ER25-Collet-D12.7-1/2""-0.008",er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102117,ER25-Collet-D10-0.008,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-101289,ER25-Collet-D6-0.008,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102116,ER25-Collet-D4-0.008,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102115,"ER25-Collet-D3.175-1/8""-0.008",shank_d_mm,3.17,3.175,توحيد قطر الكعب من item_name
+ERC-102115,"ER25-Collet-D3.175-1/8""-0.008",er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102114,ER25-Collet-D3-0.008,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102113,"ER20-Collet-D12.7-1/2""-0.008",er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102112,ER20-Collet-D12 -0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102111,ER20-Collet-D10 -0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102271,ER20-Collet-D8 -0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102269,ER20-Collet-D6 -0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+C-102445,C-FEM3-2F-D3.175-DM-38-17-ZJ,shank_d_mm,3.17,3.175,توحيد قطر الكعب من item_name
+C-102445,C-FEM3-2F-D3.175-DM-38-17-ZJ,milling_direction,UM,DM,توحيد اتجاه طرد الرايش من item_name
+C-100111,C-REM6-3F-D6-um-50-22-ZJ,shank_d_mm,3.0,6.0,توحيد قطر الكعب من item_name
+C-100111,C-REM6-3F-D6-um-50-22-ZJ,flutes,6,3,توحيد عدد الريش من item_name
+CW-100710,CW-BB50.8-2F-D12.7-63.2-26-19.5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100685,CW-BB25.5-2F-D12.7-57-16-9.5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100444,CW-V120/16-2F-D12.7-45-7-TW,v_angle_deg,,120.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100611,CW-V90/22-2F-D12.7-52-14-TW,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100434,CW-V90/16-2F-D12.7-50-12-TW,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101029,CW-V60/22-2F-D12.7-62-24-TW,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101969,CW-V60/16-2F-D12.7-55-16-TW,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100513,CW-SEM12.7-2F-D12.7-106.45-63.5-TW,oal_mm,106.4,106.45,توحيد الطول الكلي من item_name
+CW-100512,CW-SEM12.7-2F-D12.7-93.86-50.8-TW,oal_mm,93.8,93.86,توحيد الطول الكلي من item_name
+ERC-100232,ER32-Collet-D4,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+CW-101297-D12,CW-BB32-2F-D12.7-52.5-15-10-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101297-D12,CW-BB32-2F-D12.7-52.5-15-10-ZJ,ced_mm,52.5,32.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101297-D12.7,CW-BB32-2F-D12.7-52.5-15-10-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101297-D12.7,CW-BB32-2F-D12.7-52.5-15-10-ZJ,ced_mm,52.5,32.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+ERC-102273,"ER32-Collet-D6.35-1/4""-0.008",er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+H-101639,HSS-EM12-2F-D12-105-55-CH,oal_mm,,105.0,توحيد الطول الكلي من item_name
+H-101639,HSS-EM12-2F-D12-105-55-CH,step_length_mm,55.0,,إزالة step_length_mm الخاطئ بعد نقل طول السلاح إلى cel_mm
+H-101639,HSS-EM12-2F-D12-105-55-CH,cel_mm,105.0,55.0,توحيد طول السلاح من item_name
+CW-100489,CW-V60/32-2F-D12.7-72-33-TW,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100489,CW-V60/32-2F-D12.7-72-33-TW,step_length_mm,33.0,,إزالة step_length_mm الخاطئ بعد نقل طول السلاح إلى cel_mm
+CW-100489,CW-V60/32-2F-D12.7-72-33-TW,cel_mm,72.0,33.0,توحيد طول السلاح من item_name
+C-101640,C-TFEM1.5-2F-D14-75-25-A15-CH,taper_angle_deg,,15.0,توحيد زاوية السلب من item_name
+C-101640,C-TFEM1.5-2F-D14-75-25-A15-CH,cel_mm,75.0,25.0,توحيد طول السلاح من item_name
+C-100033,C-TBN4-2F-D6-UM-60-30-A2-R,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+C-100033,C-TBN4-2F-D6-UM-60-30-A2-R,taper_angle_deg,,2.0,توحيد زاوية السلب من item_name
+CW-102019,CW-BB22-2F-D12-41-14-8-CH,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-102019,CW-BB22-2F-D12-41-14-8-CH,oal_mm,,41.0,توحيد الطول الكلي من item_name
+CW-100598,CW-SBN15.9-2F-D12.7-105-50.4-TW,oal_mm,,105.0,توحيد الطول الكلي من item_name
+CW-100598,CW-SBN15.9-2F-D12.7-105-50.4-TW,step_length_mm,50.4,,إزالة step_length_mm الخاطئ بعد نقل طول السلاح إلى cel_mm
+CW-100598,CW-SBN15.9-2F-D12.7-105-50.4-TW,cel_mm,105.0,50.4,توحيد طول السلاح من item_name
+CW-100622,CW-SBN22-2F-D10-48-14-ZJ,oal_mm,,48.0,توحيد الطول الكلي من item_name
+CW-100622,CW-SBN22-2F-D10-48-14-ZJ,step_length_mm,14.0,,إزالة step_length_mm الخاطئ بعد نقل طول السلاح إلى cel_mm
+CW-100622,CW-SBN22-2F-D10-48-14-ZJ,cel_mm,48.0,14.0,توحيد طول السلاح من item_name
+C-101879,C-V90-2F-D12-60-6-DJ,ced_mm,90.0,12.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-101879,C-V90-2F-D12-60-6-DJ,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-101879,C-V90-2F-D12-60-6-DJ,oal_mm,,60.0,توحيد الطول الكلي من item_name
+C-101879,C-V90-2F-D12-60-6-DJ,step_length_mm,6.0,,إزالة step_length_mm الخاطئ بعد نقل طول السلاح إلى cel_mm
+C-101879,C-V90-2F-D12-60-6-DJ,cel_mm,60.0,6.0,توحيد طول السلاح من item_name
+CW-101195,CW-BB32-2F-D8-51-15-10-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101195,CW-BB32-2F-D8-51-15-10-ZJ,oal_mm,,51.0,توحيد الطول الكلي من item_name
+C-101253,C-BN6-2F-D6-UM-60-20-CH,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+H-101501,HSS-RBN10-3F-D10-UM-120-60-35-M2,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+H-102760,HSS-TBN3-2F-D10-UM-125-60-A3.5-TG,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+CW-101935,CW-V90/22-2F-D12.7-60-22-AD-304378,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100520,CW-BB35-2F-D12.7-57-19-14-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100520,CW-BB35-2F-D12.7-57-19-14-TW,ced_mm,57.0,35.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100520,CW-BB35-2F-D12.7-57-19-14-TW,oal_mm,,57.0,توحيد الطول الكلي من item_name
+ERHN-100286,ER32-HN,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERHN-100128,ER25-HN,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERHN-100127,ER20-HN,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERHN-100126,ER16-HN,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+SNW-101132,ER25-SNW,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-101517,ER32-Collet-D20-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-101516,ER32-Collet-D18,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100764,ER32-Collet-D16-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100763,ER32-Collet-D14,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100762,"ER32-Collet-D12.7- 1/2""",er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100235,ER32-Collet-D12,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100234,ER32-Collet-D10,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100233,ER32-Collet-D6,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100697,"ER32-Collet-D3.175 -1/8""",er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-100231,ER32-Collet-D3-0.008,er_series,,ER32,إضافة مقاس سلسلة ER من item_name
+ERC-101324,ER25-Collet-D16,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-101514,ER25-Collet-D14,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100378,"ER25-Collet-D12.7 -1/2""",er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100144,ER25-Collet-D10,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100149,ER25-Collet-D8,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-102272,"ER25-Collet-D6.35-1/4""-0.008",er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100148,ER25-Collet-D6,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-101856,ER25-Collet-D5,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100147,ER25-Collet-D4,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100696,"ER25-Collet-D3.175- 1/8""",er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100146,ER25-Collet-D3,er_series,,ER25,إضافة مقاس سلسلة ER من item_name
+ERC-100140,"ER20-Collet-D12.7-1/2""",er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100139,ER20-Collet-D12,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100160,ER20-Collet-D10,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100143,ER20-Collet-D8,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102270,"ER20-Collet-D6.35-1/4""-0.008",er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100142,ER20-Collet-D6,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102581,ER20-Collet-D5,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102110,ER20-Collet-D4-0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100141,ER20-Collet-D4,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100138,ER20-Collet-D3.175-1/8,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-102109,ER20-Collet-D3-0.008,er_series,,ER20,إضافة مقاس سلسلة ER من item_name
+ERC-100137,ER16-Collet-D6,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+ERC-100135,ER16-Collet-D3,er_series,,ER16,إضافة مقاس سلسلة ER من item_name
+CW-101615,CW-BB40-2F-D12.7-53.5-16-11-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101615,CW-BB40-2F-D12.7-53.5-16-11-ZJ,oal_mm,,53.5,توحيد الطول الكلي من item_name
+CW-100616,CW-BB12-2F-D8-43.5-8.5-4.2-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100616,CW-BB12-2F-D8-43.5-8.5-4.2-ZJ,oal_mm,,43.5,توحيد الطول الكلي من item_name
+H-102761,HSS-RBN10-3F-D10-UM-125-60-45-40-N,milling_direction,,UM,توحيد اتجاه طرد الرايش من item_name
+CW-101619,CW-BB14-2F-D12-51-10-5-CH,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-102094,CW-V120/32-2F-D12-58-12-CH,v_angle_deg,,120.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100744,M&G-D6-DT-V30-70-22-ST,v_angle_deg,,30.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-102131,M&G-D6-BD-COARSE-TBN4-60-20-ST,ced_mm,,4.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100807,CW-BB10-2F-D8-42-8.5-3.5-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100807,CW-BB10-2F-D8-42-8.5-3.5-ZJ,ced_mm,42.0,10.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100807,CW-BB10-2F-D8-42-8.5-3.5-ZJ,oal_mm,,42.0,توحيد الطول الكلي من item_name
+CW-101139,CW-BB38-2F-D12.7-57-21-16-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101139,CW-BB38-2F-D12.7-57-21-16-TW,ced_mm,57.0,38.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101139,CW-BB38-2F-D12.7-57-21-16-TW,oal_mm,,57.0,توحيد الطول الكلي من item_name
+CW-100709,CW-BB38.1-2F-D12.7-56.6-18.5-13.5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100709,CW-BB38.1-2F-D12.7-56.6-18.5-13.5-TW,ced_mm,56.6,38.1,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100709,CW-BB38.1-2F-D12.7-56.6-18.5-13.5-TW,oal_mm,,56.6,توحيد الطول الكلي من item_name
+CW-100522,CW-BB36-2F-D12.7-57-20-15-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100522,CW-BB36-2F-D12.7-57-20-15-TW,ced_mm,57.0,36.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100522,CW-BB36-2F-D12.7-57-20-15-TW,oal_mm,,57.0,توحيد الطول الكلي من item_name
+CW-100708,CW-BB34.9-2F-D12.7-57-19-14-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100708,CW-BB34.9-2F-D12.7-57-19-14-TW,ced_mm,57.0,34.9,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100708,CW-BB34.9-2F-D12.7-57-19-14-TW,oal_mm,,57.0,توحيد الطول الكلي من item_name
+CW-101943,CW-BB32-2F-D12.7-56-18-13-AD-405438,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101943,CW-BB32-2F-D12.7-56-18-13-AD-405438,ced_mm,56.0,32.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101943,CW-BB32-2F-D12.7-56-18-13-AD-405438,oal_mm,,56.0,توحيد الطول الكلي من item_name
+CW-101297,CW-BB32-2F-D12.7-52.5-15-10-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101297,CW-BB32-2F-D12.7-52.5-15-10-ZJ,ced_mm,52.5,32.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101297,CW-BB32-2F-D12.7-52.5-15-10-ZJ,oal_mm,,52.5,توحيد الطول الكلي من item_name
+CW-100707,CW-BB31.9-2F-D12.7-56-18-12.5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100707,CW-BB31.9-2F-D12.7-56-18-12.5-TW,ced_mm,56.0,31.9,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100707,CW-BB31.9-2F-D12.7-56-18-12.5-TW,oal_mm,,56.0,توحيد الطول الكلي من item_name
+CW-100519,CW-BB30-2F-D12.7-55.6-18-12-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100519,CW-BB30-2F-D12.7-55.6-18-12-TW,ced_mm,55.6,30.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100519,CW-BB30-2F-D12.7-55.6-18-12-TW,oal_mm,,55.6,توحيد الطول الكلي من item_name
+CW-100518,CW-BB28-2F-D12.7-55-17-12-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100518,CW-BB28-2F-D12.7-55-17-12-TW,ced_mm,55.0,28.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100518,CW-BB28-2F-D12.7-55-17-12-TW,oal_mm,,55.0,توحيد الطول الكلي من item_name
+CW-100695,CW-BB28.6-2F-D12.7-54.7-17-11.7-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100695,CW-BB28.6-2F-D12.7-54.7-17-11.7-TW,ced_mm,54.7,28.6,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100695,CW-BB28.6-2F-D12.7-54.7-17-11.7-TW,oal_mm,,54.7,توحيد الطول الكلي من item_name
+CW-101942,CW-BB25-2F-D12.7-57-17-10-AD-405398,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101942,CW-BB25-2F-D12.7-57-17-10-AD-405398,ced_mm,57.0,25.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101942,CW-BB25-2F-D12.7-57-17-10-AD-405398,oal_mm,,57.0,توحيد الطول الكلي من item_name
+CW-100618,CW-BB22-2F-D12.7-48.5-10-5.5-ZJ,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100618,CW-BB22-2F-D12.7-48.5-10-5.5-ZJ,ced_mm,48.5,22.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100618,CW-BB22-2F-D12.7-48.5-10-5.5-ZJ,oal_mm,,48.5,توحيد الطول الكلي من item_name
+CW-100665,CW-BB22.3-2F-D12.7-55.6-14.8-8.3-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100665,CW-BB22.3-2F-D12.7-55.6-14.8-8.3-TW,ced_mm,55.6,22.3,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100665,CW-BB22.3-2F-D12.7-55.6-14.8-8.3-TW,oal_mm,,55.6,توحيد الطول الكلي من item_name
+CW-101940,CW-BB19-2F-D12.7-54-14-7.5-AD-405358,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101940,CW-BB19-2F-D12.7-54-14-7.5-AD-405358,ced_mm,54.0,19.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101940,CW-BB19-2F-D12.7-54-14-7.5-AD-405358,oal_mm,,54.0,توحيد الطول الكلي من item_name
+CW-100608,CW-BB19.05-2F-D12.7-54-13-9-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100608,CW-BB19.05-2F-D12.7-54-13-9-TW,ced_mm,54.0,19.05,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100608,CW-BB19.05-2F-D12.7-54-13-9-TW,oal_mm,,54.0,توحيد الطول الكلي من item_name
+CW-101122,CW-BB16-2F-D12.7-52-11-5.5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-101122,CW-BB16-2F-D12.7-52-11-5.5-TW,ced_mm,52.0,16.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-101122,CW-BB16-2F-D12.7-52-11-5.5-TW,oal_mm,,52.0,توحيد الطول الكلي من item_name
+CW-100505,CW-BB14-2F-D12.7-54-11-5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100505,CW-BB14-2F-D12.7-54-11-5-TW,ced_mm,54.0,14.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100505,CW-BB14-2F-D12.7-54-11-5-TW,oal_mm,,54.0,توحيد الطول الكلي من item_name
+CW-100497,CW-BB12-2F-D12.7-55-9.5-5-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100497,CW-BB12-2F-D12.7-55-9.5-5-TW,ced_mm,55.0,12.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100497,CW-BB12-2F-D12.7-55-9.5-5-TW,oal_mm,,55.0,توحيد الطول الكلي من item_name
+CW-100496,CW-BB10-2F-D12.7-56.5-8-4-TW,family_name_ar,بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / कسر السوكة),بنطة حلية ظهر الحية / ظهر الطائر (Bird Back / كسر السوكة),تصحيح حرف هندي في اسم العائلة إلى كاف عربية
+CW-100496,CW-BB10-2F-D12.7-56.5-8-4-TW,ced_mm,56.5,10.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-100496,CW-BB10-2F-D12.7-56.5-8-4-TW,oal_mm,,56.5,توحيد الطول الكلي من item_name
+H-102595,HSS-REM10-3F-D10-UM-120-60-35-CH,oal_mm,80.0,120.0,توحيد الطول الكلي من item_name
+H-102595,HSS-REM10-3F-D10-UM-120-60-35-CH,undercut_length_mm,46.0,60.0,تصحيح بيانات صنف مبدّلة من item_name
+H-102595,HSS-REM10-3F-D10-UM-120-60-35-CH,cel_mm,28.0,35.0,تصحيح بيانات صنف مبدّلة من item_name
+H-102595,HSS-REM10-3F-D10-UM-120-60-35-CH,alloy_brand,M2,CH,تصحيح بيانات صنف مبدّلة من item_name
+M&G-102315,M&G-D6-BD-FINE-V60-10-45-10-ST,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100166,M&G-D8-BD-COARSE-V90-21-49-12-JL,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100715,M&G-D8-BD-COARSE-V90-20-49-12-ST,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100062,M&G-D8-BD-COARSE-V90-16-47-10-JL,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100713,M&G-D6-BD-COARSE-V90-15-40-8-ST,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-101439,M&G-D8-BD-COARSE-V60-20-45-19-ST,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100712,M&G-D6-BD-COARSE-V60-15-45-14-ST,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+M&G-100719,M&G-D8-BD-COARSE-TBN4-80-20-ST,ced_mm,,4.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+M&G-100717,M&G-D6-BD-COARSE-TBN3-60-20-ST,ced_mm,,3.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+M&G-100167,M&G-D6-BD-COARSE-TBN3-60-20-JL,ced_mm,,3.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-102222,C-V135-2F-D8-50-10-V,ced_mm,135.0,8.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-102222,C-V135-2F-D8-50-10-V,v_angle_deg,,135.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-101097,C-V90-2F-D12-60-15-V,ced_mm,90.0,12.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-101097,C-V90-2F-D12-60-15-V,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-101023,C-V90-2F-D8-50-10-YK15,ced_mm,90.0,8.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-101023,C-V90-2F-D8-50-10-YK15,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-101024,C-V60-2F-D6-50-12-25U,ced_mm,60.0,6.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+C-101024,C-V60-2F-D6-50-12-25U,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100393,CW-ALV135/9.5-2F-D12.7-T2-47-9-TW36237,v_angle_deg,,135.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100393,CW-ALV135/9.5-2F-D12.7-T2-47-9-TW36237,oal_mm,9.0,47.0,توحيد الطول الكلي من item_name
+CW-100393,CW-ALV135/9.5-2F-D12.7-T2-47-9-TW36237,cel_mm,47.0,9.0,توحيد طول السلاح من item_name
+CW-101979,CW-ALV135/16-2F-D12.7-T2-55-7-ZJ,v_angle_deg,,135.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102465,CW-ALV135/16-2F-D12.7-T2-45-6.8-TW,v_angle_deg,,135.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101978,CW-ALV108/16-2F-D12.7-T2-55-11-ZJ,v_angle_deg,,108.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101933,CW-ALV90/16-2F-D12.7-T2-55-11-ZJ,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100401,CW-V150/22-2F-D8-40-8.5-ST,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102453,CW-V150/51-2F-D12.7-48-10-TW-0308,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101003,CW-V150/32-2F-D12.7-48-10-TW-0308,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101523,CW-V150/32-2F-D12.7-44-8-ZJ,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100488,CW-V150/22-2F-D12.7-46-8-TW-0308,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101750,CW-V150/16-2F-D12.7-43-6-TW-0308,v_angle_deg,,150.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102466,CW-V140/32-2F-D12.7-48-10-TW-0308,v_angle_deg,,140.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101522,CW-V135/32-2F-D12.7-50-12-ZJ,v_angle_deg,,135.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100921,CW-V120/32-2F-D12.7-51-13-TW-0308,v_angle_deg,,120.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101971,CW-V120/22-2F-D12.7-49-11-TW-0308,v_angle_deg,,120.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102452,CW-V120/51-2F-D12.7-57-20-TW-0308,v_angle_deg,,120.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-102104,CW-V90/16-2F-D8-52-13-ZJ,ced_mm,13.0,16.0,استخراج القطر الصحيح من item_name (إزالة خلط الطول الكلي أو الزاوية)
+CW-102104,CW-V90/16-2F-D8-52-13-ZJ,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100920,CW-V90/32-2F-D12.7-58-20-TW-0308,v_angle_deg,,90.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101938,CW-V60/19-2F-D12.7-61-21-AD-310298,v_angle_deg,,60.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101187,CW-V45/16-2F-D8-58-25-ZJ,v_angle_deg,,45.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-100446,CW-V45/22-2F-D12.7-68-30-TW-0308,v_angle_deg,,45.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101028,CW-V45/16-2F-D12.7-66-22-TW-0308,v_angle_deg,,45.0,إضافة حقل زاوية حرف V الصريح من item_name
+CW-101937,CW-V45/15-2F-D12.7-67-20-AD-310258,v_angle_deg,,45.0,إضافة حقل زاوية حرف V الصريح من item_name
+C-102546,C-SEM3-2F-D3-38-15-25U-+5°,shank_d_mm,3.175,3.0,توحيد قطر الكعب من item_name
+C-102132,C-SEM2.5-2F-D3.175-38-12-ZJ,shank_d_mm,3.176,3.175,توحيد قطر الكعب من item_name
+C-100508,C-TBN6-2F-D8-UM-64-25-A2.5+4°-25U,oal_mm,60.0,64.0,توحيد الطول الكلي من item_name
+H-102671,HSS-RE2-2F-D10-100-50-A7-TG,shank_d_mm,8.0,10.0,توحيد قطر الكعب من item_name
+C-100467,C-TBN4-3F-D8-UM-60-25-A3.45-25U,flutes,2,3,توحيد عدد الريش من item_name
+C-100509,C-TBN4-2F-D8-UM-64-25-A5-25U,oal_mm,60.0,64.0,توحيد الطول الكلي من item_name
+H-102081,HSS-TBN6-2F-D10-UM-140-70-A1.708-M2,taper_angle_deg,1.0,1.708,توحيد زاوية السلب من item_name
+H-101321,HSS-TBN4-2F-D10-UM-140-70-A2.52-M2,taper_angle_deg,2.0,2.52,توحيد زاوية السلب من item_name
+H-101379,HSS-TBN4-2F-D8-UM-80-35-A3.4-M2,taper_angle_deg,3.0,3.4,توحيد زاوية السلب من item_name
+C-102103,C-ALEM1.5-1F-D3.175-UM-38-5-ZJ,shank_d_mm,1.175,3.175,توحيد قطر الكعب من item_name
+C-100603,C-BN6-2F-D6-UM-60-25-YK25,cel_mm,23.0,25.0,توحيد طول السلاح من item_name
+C-102039,C-FEM3-2F-D3-UM&DM-43-13.5-V,oal_mm,38.0,43.0,توحيد الطول الكلي من item_name
+H-101348,HSS-EM20-3F-D20-UM-100-50-25-M2,shank_d_mm,3.175,20.0,توحيد قطر الكعب من item_name
+H-101348,HSS-EM20-3F-D20-UM-100-50-25-M2,oal_mm,38.0,100.0,توحيد الطول الكلي من item_name
+H-101348,HSS-EM20-3F-D20-UM-100-50-25-M2,undercut_length_mm,,50.0,تصحيح بيانات صنف مبدّلة من item_name
+H-101348,HSS-EM20-3F-D20-UM-100-50-25-M2,cel_mm,7.0,25.0,تصحيح بيانات صنف مبدّلة من item_name
+H-101348,HSS-EM20-3F-D20-UM-100-50-25-M2,alloy_brand,ZJ,M2,تصحيح بيانات صنف مبدّلة من item_name
+CM-100547,CM-EM10-2F-D10-75-20-CG,shank_d_mm,3.175,10.0,توحيد قطر الكعب من item_name
+CM-100547,CM-EM10-2F-D10-75-20-CG,oal_mm,40.0,75.0,توحيد الطول الكلي من item_name
+CM-100547,CM-EM10-2F-D10-75-20-CG,cel_mm,12.0,20.0,توحيد طول السلاح من item_name
+CM-100547,CM-EM10-2F-D10-75-20-CG,recommended_materials_ar,الأخشاب الطبيعية وMDF,المعادن والصلب والألومنيوم,تصحيح الخامات المناسبة لبنط المعادن (CM)
+CM-100544,CM-EM8-4F-D8-60-20-CG,shank_d_mm,3.175,8.0,توحيد قطر الكعب من item_name
+CM-100544,CM-EM8-4F-D8-60-20-CG,oal_mm,38.0,60.0,توحيد الطول الكلي من item_name
+CM-100544,CM-EM8-4F-D8-60-20-CG,cel_mm,12.0,20.0,توحيد طول السلاح من item_name
+CM-100544,CM-EM8-4F-D8-60-20-CG,recommended_materials_ar,الأخشاب الطبيعية وMDF,المعادن والصلب والألومنيوم,تصحيح الخامات المناسبة لبنط المعادن (CM)
+H-100102,HSS-EM6-2F-D6-UM-75-25-M42W,shank_d_mm,3.175,6.0,توحيد قطر الكعب من item_name
+H-100102,HSS-EM6-2F-D6-UM-75-25-M42W,oal_mm,38.0,75.0,توحيد الطول الكلي من item_name
+H-100102,HSS-EM6-2F-D6-UM-75-25-M42W,cel_mm,8.0,25.0,توحيد طول السلاح من item_name
+H-100196,HSS-EM4-2F-D6-UM-75-19-M42W,cel_mm,12.0,19.0,توحيد طول السلاح من item_name
+H-100101,HSS-EM3.5-2F-D6-UM-75-12-M42W,cel_mm,19.0,12.0,توحيد طول السلاح من item_name
+C-100855,C-EM2.5-2F-D3.175-UM-38-8-ST,shank_d_mm,10.0,3.175,توحيد قطر الكعب من item_name
+C-100855,C-EM2.5-2F-D3.175-UM-38-8-ST,oal_mm,75.0,38.0,توحيد الطول الكلي من item_name
+C-100855,C-EM2.5-2F-D3.175-UM-38-8-ST,cel_mm,20.0,8.0,توحيد طول السلاح من item_name
+C-100856,C-EM2.5-2F-D3.175-UM-38-12-ST,shank_d_mm,8.0,3.175,توحيد قطر الكعب من item_name
+C-100856,C-EM2.5-2F-D3.175-UM-38-12-ST,oal_mm,60.0,38.0,توحيد الطول الكلي من item_name
+C-100856,C-EM2.5-2F-D3.175-UM-38-12-ST,cel_mm,20.0,12.0,توحيد طول السلاح من item_name
+C-100880,C-EM2.5-2F-D3.175-UM-40-12-DJ,shank_d_mm,6.0,3.175,توحيد قطر الكعب من item_name
+C-100880,C-EM2.5-2F-D3.175-UM-40-12-DJ,oal_mm,75.0,40.0,توحيد الطول الكلي من item_name
+C-100880,C-EM2.5-2F-D3.175-UM-40-12-DJ,cel_mm,25.0,12.0,توحيد طول السلاح من item_name
+C-100634,C-EM1.5-2F-D3.175-UM-38-7-ZJ,shank_d_mm,20.0,3.175,توحيد قطر الكعب من item_name
+C-100634,C-EM1.5-2F-D3.175-UM-38-7-ZJ,oal_mm,100.0,38.0,توحيد الطول الكلي من item_name
+C-100634,C-EM1.5-2F-D3.175-UM-38-7-ZJ,cel_mm,25.0,7.0,توحيد طول السلاح من item_name
