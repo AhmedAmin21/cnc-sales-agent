@@ -82,6 +82,8 @@ ARABIC_NUMBER_WORDS: Dict[str, float] = {
 }
 
 BARE_AFFIRMATIVES: Set[str] = {
+    "اه",
+    "آه",
     "ايوا",
     "أيوا",
     "ايوه",
@@ -97,6 +99,36 @@ BARE_AFFIRMATIVES: Set[str] = {
     "نعم",
     "yes",
     "ok",
+}
+
+BARE_GREETINGS: Set[str] = {
+    "السلام عليكم",
+    "سلام عليكم",
+    "وعليكم السلام",
+    "اهلا",
+    "أهلا",
+    "أهلاً",
+    "اهلا بيك",
+    "أهلا بيك",
+    "هاي",
+    "hi",
+    "hello",
+    "مساء الخير",
+    "صباح الخير",
+    "ازيك",
+    "أزيك",
+}
+
+BARE_SKU_REQUESTS: Set[str] = {
+    "ممكن كود البنطة",
+    "ممكن كود البنطه",
+    "كود البنطة",
+    "كود البنطه",
+    "كود الصنف",
+    "الكود",
+    "كودها",
+    "كوده",
+    "sku",
 }
 
 EXPLICIT_SKU_KEYWORDS = (
@@ -1007,13 +1039,27 @@ def _build_company_fast_path(
     return None
 
 
+def _normalize_short_phrase(message: str) -> str:
+    return re.sub(r"[\s\.,،؟?!:;\-\(\)\[\]\"']+", " ", (message or "").strip().lower()).strip()
+
+
 def _is_bare_affirmative(message: str) -> bool:
-    """True ONLY when customer message is a short bare affirmative (e.g. 'ايوا', 'تمام', 'موافق')."""
-    cleaned = re.sub(r"[\s\.,،؟?!:;\-\(\)\[\]\"']+", " ", (message or "").strip().lower()).strip()
+    """True ONLY when customer message is a short bare affirmative (e.g. 'اه', 'ايوا', 'تمام', 'موافق')."""
+    cleaned = _normalize_short_phrase(message)
     if not cleaned:
         return False
     tokens = cleaned.split()
     return len(tokens) <= 2 and all(t in BARE_AFFIRMATIVES for t in tokens)
+
+
+def _is_bare_greeting(message: str) -> bool:
+    """True ONLY for unambiguous bare greetings (no product/question content)."""
+    return _normalize_short_phrase(message) in BARE_GREETINGS
+
+
+def _is_bare_sku_request(message: str) -> bool:
+    """True ONLY for unambiguous bare explicit SKU requests (no extra dimensions/questions)."""
+    return _normalize_short_phrase(message) in BARE_SKU_REQUESTS
 
 
 def _is_explicit_sku_request(message: str) -> bool:
@@ -1938,6 +1984,41 @@ class CoreEngine:
             erp_ms,
         )
 
+    def _try_pre_reader_fast_path(
+        self,
+        message: str,
+        state: SessionState,
+    ) -> Optional[ReaderOutput]:
+        """
+        Pure-Python Pre-Reader Fast-Path ($0.00, <5 ms) strictly for unambiguous exact/normalized turns:
+        (a) bare greetings when no active pending question
+        (b) bare affirmatives ONLY when confirming quotation / post-quotation reuse / resolved product+qty
+        (c) bare explicit SKU requests when an active/ordered product exists
+        """
+        if (
+            _is_bare_greeting(message)
+            and not state.pending_question_fields
+            and state.commercial_stage == "inquiry"
+        ):
+            return ReaderOutput(intent="chitchat")
+
+        if _is_bare_affirmative(message) and (
+            state.pending_quotation_confirmation
+            or (state.commercial_stage == "post_quotation" and state.created_quotation_id is not None)
+            or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
+        ):
+            return ReaderOutput(intent="quotation_request", affirms_previous=True)
+
+        if _is_bare_sku_request(message) and (
+            (state.last_created_quotation and state.last_created_quotation.get("items"))
+            or state.last_resolved_product is not None
+            or bool(state.quotation_cart)
+            or bool(state.displayed_products)
+        ):
+            return ReaderOutput(intent="product_followup")
+
+        return None
+
     def run_turn(
         self,
         message: str,
@@ -1948,7 +2029,7 @@ class CoreEngine:
         log_telemetry: bool = True,
         dry_run_erp_writes: Optional[bool] = None,
     ) -> Tuple[TurnResponse, SessionState]:
-        """Full 3-Stage Phase 2 Turn Pipeline: Reader -> Guard/Engine -> Writer/Scoped Guard -> SQLite Telemetry."""
+        """Full 3-Stage Phase 2 Turn Pipeline: (Pre-Reader Fast-Path or Reader) -> Guard/Engine -> Writer/Scoped Guard -> SQLite Telemetry."""
         t_total = time.perf_counter()
         cur_state = (
             state.model_copy(deep=True)
@@ -1958,10 +2039,14 @@ class CoreEngine:
         cur_state.session_id = session_id
         before_state = cur_state.model_copy(deep=True)
 
-        # Stage 1: AI Reader
-        reader_out, reader_ms, total_usage = self.reader.read_with_usage(
-            message, state=cur_state, recent_turns=cur_state.recent_turns
-        )
+        # Stage 1: Deterministic Pre-Reader Fast-Path ($0.00, <5 ms) OR AI Reader
+        pre_reader_out = self._try_pre_reader_fast_path(message, cur_state)
+        if pre_reader_out is not None:
+            reader_out, reader_ms, total_usage = pre_reader_out, 0.0, LLMUsage()
+        else:
+            reader_out, reader_ms, total_usage = self.reader.read_with_usage(
+                message, state=cur_state, recent_turns=cur_state.recent_turns
+            )
 
         # Stage 2: Number & Unit Guard
         cust_msgs = [t.get("content", "") for t in cur_state.recent_turns if t.get("role") == "user"]

@@ -127,6 +127,7 @@ def build_session_export(session_id: str) -> Dict[str, Any]:
     total_cost = round(sum(float(t.get("cost_usd") or 0.0) for t in traces), 6)
     total_tokens = sum(int(t.get("total_tokens") or 0) for t in traces)
     prompt_tokens = sum(int(t.get("prompt_tokens") or 0) for t in traces)
+    cached_tokens = sum(int(t.get("cached_tokens") or 0) for t in traces)
     completion_tokens = sum(int(t.get("completion_tokens") or 0) for t in traces)
     reasoning_tokens = sum(int(t.get("reasoning_tokens") or 0) for t in traces)
     fast_path_turns = sum(1 for t in traces if t.get("fast_path"))
@@ -146,6 +147,7 @@ def build_session_export(session_id: str) -> Dict[str, Any]:
         "total_cost_usd": total_cost,
         "tokens": {
             "prompt": prompt_tokens,
+            "cached": cached_tokens,
             "completion": completion_tokens,
             "reasoning": reasoning_tokens,
             "total": total_tokens,
@@ -188,6 +190,7 @@ def build_session_export(session_id: str) -> Dict[str, Any]:
                     "writer_latency_ms": t.get("writer_latency_ms"),
                     "total_latency_ms": t.get("total_latency_ms"),
                     "prompt_tokens": t.get("prompt_tokens"),
+                    "cached_tokens": t.get("cached_tokens") or 0,
                     "completion_tokens": t.get("completion_tokens"),
                     "reasoning_tokens": t.get("reasoning_tokens"),
                     "total_tokens": t.get("total_tokens"),
@@ -213,7 +216,7 @@ def render_export_markdown(export_data: Dict[str, Any]) -> str:
         "## Session Metrics Summary",
         f"- **Turns:** {s['turn_count']} (Fast-Path: {s['fast_path_turns']})",
         f"- **Total Cost:** ${s['total_cost_usd']:.5f} USD",
-        f"- **Tokens:** {s['tokens']['total']} total ({s['tokens']['prompt']} prompt / {s['tokens']['completion']} completion / {s['tokens']['reasoning']} reasoning)",
+        f"- **Tokens:** {s['tokens']['total']} total ({s['tokens']['prompt']} prompt / {s['tokens']['cached']} cached / {s['tokens']['completion']} completion / {s['tokens']['reasoning']} reasoning)",
         f"- **Avg Latency:** {s['latency_ms']['avg_total']} ms total (Reader: {s['latency_ms']['avg_reader']} ms | ERP: {s['latency_ms']['avg_erp']} ms | Writer: {s['latency_ms']['avg_writer']} ms)",
         f"- **Guard Statuses:** {json.dumps(s['guard_counts'], ensure_ascii=False)}",
         f"- **Errors:** {len(s['errors'])}",

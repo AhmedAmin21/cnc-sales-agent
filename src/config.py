@@ -25,6 +25,8 @@ class Settings:
         "NOUS_BASE_URL", "https://inference-api.nousresearch.com/v1"
     ).strip().rstrip("/")
     nous_model: str = os.getenv("NOUS_MODEL", "google/gemini-3.7-flash").strip()
+    nous_reader_model: str = os.getenv("NOUS_READER_MODEL", "").strip()
+    nous_writer_model: str = os.getenv("NOUS_WRITER_MODEL", "").strip()
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-3.7-flash").strip()
     gemini_timeout_seconds: float = float(os.getenv("GEMINI_TIMEOUT_SECONDS", "8.0"))
@@ -70,6 +72,16 @@ class Settings:
             return self.nous_model or self.llm_model
         return self.gemini_model or self.llm_model
 
+    def reader_model_for(self, provider: str) -> str:
+        if provider == "nous":
+            return self.nous_reader_model or self.nous_model or self.llm_model
+        return self.gemini_model or self.llm_model
+
+    def writer_model_for(self, provider: str) -> str:
+        if provider == "nous":
+            return self.nous_writer_model or self.nous_model or self.llm_model
+        return self.gemini_model or self.llm_model
+
 
 def get_settings() -> Settings:
     load_dotenv(ROOT_DIR / ".env", override=False)
@@ -82,6 +94,8 @@ def get_settings() -> Settings:
             "NOUS_BASE_URL", "https://inference-api.nousresearch.com/v1"
         ).strip().rstrip("/"),
         nous_model=os.getenv("NOUS_MODEL", "google/gemini-3.7-flash").strip(),
+        nous_reader_model=os.getenv("NOUS_READER_MODEL", "").strip(),
+        nous_writer_model=os.getenv("NOUS_WRITER_MODEL", "").strip(),
         gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
         gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.7-flash").strip(),
         gemini_timeout_seconds=float(os.getenv("GEMINI_TIMEOUT_SECONDS", "8.0")),
