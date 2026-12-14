@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 IntentLiteral = Literal[
     "direct_product",
@@ -81,6 +81,7 @@ class LLMUsage(BaseModel):
     """Exact token & USD cost accounting for one or more LLM calls."""
 
     prompt_tokens: int = 0
+    cached_tokens: int = 0
     completion_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
@@ -89,11 +90,53 @@ class LLMUsage(BaseModel):
     def add(self, other: "LLMUsage") -> "LLMUsage":
         return LLMUsage(
             prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            cached_tokens=self.cached_tokens + other.cached_tokens,
             completion_tokens=self.completion_tokens + other.completion_tokens,
             reasoning_tokens=self.reasoning_tokens + other.reasoning_tokens,
             total_tokens=self.total_tokens + other.total_tokens,
             cost_usd=round(self.cost_usd + other.cost_usd, 8),
         )
+
+
+_VALID_OPERATIONS = frozenset(
+    {
+        "cutting",
+        "roughing",
+        "carving_3d",
+        "v_carving",
+        "profiling",
+        "drilling",
+        "collet_accessory",
+    }
+)
+_OPERATION_SYNONYMS = {
+    "cut": "cutting",
+    "milling": "cutting",
+    "slotting": "cutting",
+    "grooving": "cutting",
+    "rough": "roughing",
+    "hogging": "roughing",
+    "carving": "carving_3d",
+    "3d_carving": "carving_3d",
+    "3d": "carving_3d",
+    "relief": "carving_3d",
+    "finishing": "carving_3d",
+    "engraving": "v_carving",
+    "vcarving": "v_carving",
+    "chamfering": "v_carving",
+    "profile": "profiling",
+    "molding": "profiling",
+    "moulding": "profiling",
+    "edge_profiling": "profiling",
+    "drill": "drilling",
+    "boring": "drilling",
+    "collet": "collet_accessory",
+    "accessory": "collet_accessory",
+}
+_SURFACING_SYNONYMS = frozenset(
+    {"surfacing", "planing", "flattening", "facing", "leveling", "levelling", "spoilboard", "cleaning"}
+)
+_VALID_FIELD_SOURCES = frozenset({"explicit", "context", "inferred"})
 
 
 class RequestedItemSpec(BaseModel):
@@ -118,6 +161,44 @@ class RequestedItemSpec(BaseModel):
     sort_preference: Optional[SortPreferenceLiteral] = None
     exact_sku: Optional[str] = None
     field_sources: Dict[str, FieldSource] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_llm_enums(cls, data: Any) -> Any:
+        """Defensively coerce unknown LLM enum values so schema validation never crashes."""
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+
+        # 1. Coerce field_sources values not in {"explicit", "context", "inferred"} -> "inferred"
+        raw_sources = out.get("field_sources")
+        if isinstance(raw_sources, dict):
+            cleaned_sources: Dict[str, str] = {}
+            for k, v in raw_sources.items():
+                v_str = str(v).strip().lower() if v is not None else ""
+                cleaned_sources[str(k)] = v_str if v_str in _VALID_FIELD_SOURCES else "inferred"
+            out["field_sources"] = cleaned_sources
+
+        # 2. Coerce unknown operation strings cleanly instead of crashing
+        raw_op = out.get("operation")
+        if isinstance(raw_op, str):
+            norm_op = raw_op.strip().lower().replace("-", "_").replace(" ", "_")
+            if not norm_op:
+                out["operation"] = None
+            elif norm_op in _VALID_OPERATIONS:
+                out["operation"] = norm_op
+            elif norm_op in _OPERATION_SYNONYMS:
+                out["operation"] = _OPERATION_SYNONYMS[norm_op]
+            elif norm_op in _SURFACING_SYNONYMS:
+                if not out.get("family_code"):
+                    out["family_code"] = "SURFACING"
+                    if isinstance(out.get("field_sources"), dict):
+                        out["field_sources"].setdefault("family_code", "inferred")
+                out["operation"] = None
+            else:
+                out["operation"] = None
+
+        return out
 
     def set_with_provenance(self, field_name: str, value: Any, source: FieldSource) -> bool:
         """Set a field only if an inferred value does NOT overwrite an explicit customer spec."""

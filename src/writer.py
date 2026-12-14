@@ -219,7 +219,7 @@ class EgyptianWriter:
                 raise RuntimeError("NOUS_API_KEY is not set")
             url = f"{self.settings.nous_base_url}/chat/completions"
             body = {
-                "model": self.settings.model_for("nous"),
+                "model": self.settings.writer_model_for("nous"),
                 "temperature": 0.2,
                 "max_tokens": 600,
                 "reasoning_effort": "minimal",

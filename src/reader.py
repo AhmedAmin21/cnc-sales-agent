@@ -184,8 +184,10 @@ def _strip_json_fences(raw: str) -> str:
 def parse_nous_usage(data: Dict[str, Any]) -> LLMUsage:
     u = data.get("usage") or {}
     comp_details = u.get("completion_tokens_details") or {}
+    prompt_details = u.get("prompt_tokens_details") or {}
     return LLMUsage(
         prompt_tokens=int(u.get("prompt_tokens") or 0),
+        cached_tokens=int(prompt_details.get("cached_tokens") or 0),
         completion_tokens=int(u.get("completion_tokens") or 0),
         reasoning_tokens=int(comp_details.get("reasoning_tokens") or 0),
         total_tokens=int(u.get("total_tokens") or 0),
@@ -212,10 +214,17 @@ def _build_user_payload(
             ),
             "pending_question_fields": state.pending_question_fields,
             "displayed_products": [
-                p.model_dump(exclude_none=True) for p in state.displayed_products
+                p.model_dump(
+                    exclude_none=True,
+                    exclude={"image_url", "item_name", "material_code"},
+                )
+                for p in state.displayed_products
             ],
             "last_resolved_product": (
-                state.last_resolved_product.model_dump(exclude_none=True)
+                state.last_resolved_product.model_dump(
+                    exclude_none=True,
+                    exclude={"image_url", "item_name", "material_code"},
+                )
                 if state.last_resolved_product
                 else None
             ),
@@ -243,7 +252,7 @@ class AIReader:
             raise RuntimeError("NOUS_API_KEY is not set in .env")
         url = f"{self.settings.nous_base_url}/chat/completions"
         payload = {
-            "model": self.settings.model_for("nous"),
+            "model": self.settings.reader_model_for("nous"),
             "temperature": 0.0,
             "reasoning_effort": "minimal",
             "response_format": {"type": "json_object"},

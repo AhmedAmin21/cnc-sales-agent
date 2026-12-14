@@ -58,6 +58,7 @@ class TelemetryStore:
                     writer_latency_ms REAL DEFAULT 0.0,
                     total_latency_ms REAL DEFAULT 0.0,
                     prompt_tokens INTEGER DEFAULT 0,
+                    cached_tokens INTEGER DEFAULT 0,
                     completion_tokens INTEGER DEFAULT 0,
                     reasoning_tokens INTEGER DEFAULT 0,
                     total_tokens INTEGER DEFAULT 0,
@@ -66,6 +67,10 @@ class TelemetryStore:
                 )
                 """
             )
+            # Safe schema migration for existing telemetry.sqlite3 databases
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(traces)").fetchall()}
+            if "cached_tokens" not in cols:
+                conn.execute("ALTER TABLE traces ADD COLUMN cached_tokens INTEGER DEFAULT 0")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_traces_session
@@ -149,9 +154,9 @@ class TelemetryStore:
                     raw_writer_json, checked_reply_json,
                     guard_status, guard_rejections_json,
                     reader_latency_ms, erp_latency_ms, writer_latency_ms, total_latency_ms,
-                    prompt_tokens, completion_tokens, reasoning_tokens, total_tokens, cost_usd,
+                    prompt_tokens, cached_tokens, completion_tokens, reasoning_tokens, total_tokens, cost_usd,
                     error_state
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     session_id,
@@ -172,6 +177,7 @@ class TelemetryStore:
                     round(writer_latency_ms, 2),
                     round(total_latency_ms, 2),
                     usage.prompt_tokens,
+                    usage.cached_tokens,
                     usage.completion_tokens,
                     usage.reasoning_tokens,
                     usage.total_tokens,
