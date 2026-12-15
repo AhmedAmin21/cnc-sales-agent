@@ -404,6 +404,7 @@ class DialogDecision(BaseModel):
     troubleshooting_snippet: Optional[Dict[str, Any]] = None
     followup_context: Optional[Dict[str, Any]] = None
     short_fact_ar: Optional[str] = None
+    active_skill: Optional[str] = None
     safety_stop_required: bool = False
     refusal_flags: List[str] = Field(default_factory=list)
     secondary_answers_ar: List[str] = Field(default_factory=list)

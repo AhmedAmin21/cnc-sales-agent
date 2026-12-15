@@ -27,6 +27,7 @@ import requests
 from src.config import DATA_DIR, Settings, get_settings
 from src.reader import _strip_json_fences, parse_nous_usage
 from src.schemas import DialogDecision, ImageAttachment, LLMUsage, WriterOutput
+from src.skills import build_skill_payload
 
 ARABIC_TO_LATIN_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789.")
 INTERNAL_SKU_RE = re.compile(
@@ -349,11 +350,14 @@ class EgyptianWriter:
         Returns: (checked_output, raw_writer_dict, guard_status, rejections, latency_ms, usage)
         """
         t0 = time.perf_counter()
-        writer_input = {
+        writer_input: Dict[str, Any] = {
             "customer_message": user_message,
             "commercial_stage": commercial_stage,
             "decision": decision.model_dump(exclude_none=True),
         }
+        skill_payload = build_skill_payload(decision.active_skill)
+        if skill_payload is not None:
+            writer_input["active_skill"] = skill_payload
         payload_json = json.dumps(writer_input, ensure_ascii=False)
 
         try:
