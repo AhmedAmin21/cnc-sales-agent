@@ -1,12 +1,34 @@
-# CNC Leaders Sales Agent — V1.1 Backlog
+# CNC Leaders Sales Agent — Backlog (Post-`v1.3`)
 
-Tracked post-V1 polish items discovered during live browser testing (`wa_k25bivk` & `wa_h4ee13v`).
-**Status:** Deferred intentionally until after the `v1.0-rc1` held-out graduation exam so V1 stays locked and clean.
+## Release Discipline
+- Current stable baseline: `v1.3` on `main` (`v1.2.2` frozen as reference tag only).
+- No micro-patch chains (`v1.3.1` / `v1.3.2`). Batch P1 items into one clean `candidate/v1.4`.
+- Rule of subtraction: if a change degrades latency, formatting, or consistency, drop it instead of patching on top.
 
-1. **Diameter Listing Before Asking `ced_mm`:**
-   - When the customer asks `"عندك أقطار إيه"` (available diameters for a known workpiece/shank), list the in-stock diameters briefly before asking which diameter (`ced_mm`) they want.
-2. **Arabic Typo Tolerance on Explicit SKU Fast-Path:**
-   - Tolerate common workshop typos like `"كود النطة"` (missing `ب`) alongside `"كود البنطة"` / `"كود الصنف"` / `"الكود"` / `"sku"` on `explicit_sku_request_fast_path`.
-3. **`technical_question` Intent & Clean Arabic Terminology in Writer:**
-   - Add a dedicated `technical_question` intent for educational/comparison questions (e.g., `"ليه مرشحتش بنطة TBN؟"`, `"إيه الفرق بين التكسير والتنعيم؟"`) so they don't route through `product_followup` or `recommendation_incomplete`.
-   - Remove internal acronyms like `(الـ CED)` from Writer replies in favor of plain Egyptian Arabic (`القطر`).
+## P1 — High Priority (Direct Sales & Conversational Quality)
+1. **Explicit recommendation requests (`رشحلي` / `شوفلي`) & single-option `browse_escape`:**
+   - *Evidence:* `wa_sisyv34` T4, `wa_etc94fs` T3, `wa_i6n1zy6` T3.
+   - *Fix:* When the customer explicitly asks for a recommendation or only ONE diameter/option covers the known depth, display/recommend the matching in-stock products directly instead of asking `"محتاج أنهي قطر فيهم؟"`.
+2. **Sales-engineer quality on price objections (`"ليه أول واحدة غالية كدا"`):**
+   - *Evidence:* `wa_i6n1zy6` T5–T6 (dodged to smaller sizes on T5, hedged with `"غالبًا عشان استهلاك خامة أكتر"` on T6).
+   - *Fix:* Answer price objections confidently without hedging (`"غالبًا"`) or dodging — tie the price directly to machining value (rigidity at deep cut, lower vibration/breakage risk, longer tool life, solid carbide size).
+
+## P2 — Medium Priority (Context & Flow Polish)
+1. **Stop re-asking confirmed `workpiece` in `product_followup` Q&A:**
+   - *Evidence:* `wa_uksclge` T3–T4 asked `"هتستخدمها على خشب طبيعي؟"` after Turn 1 already confirmed natural wood.
+   - *Fix:* Pass confirmed `workpiece` explicitly in the Q&A Writer context so already-known material is never re-asked.
+2. **`PROFILE` / door & window carving intake:**
+   - *Evidence:* `wa_2aokmim` T5 routed to generic size confirmation.
+   - *Fix:* Briefly distinguish edge profiling / V-grooving / 3D carving and ask for a shape photo + shank/thickness before pricing.
+3. **Multi-diameter closing question:**
+   - *Evidence:* `wa_2aokmim` T6 requested `3, 4, 6 mm` together; closing asked `"محتاج أنهي واحدة فيهم؟"`.
+   - *Fix:* Ask for quantity per requested diameter when multiple sizes are requested in one turn.
+
+## P3 — Future Features
+- **Remaining `company_facts.yaml` services:** Custom manufacturing, bit shortening, and PDF catalog delivery.
+- **Stock-aware cross-sell:** Recommend `0.008` collets with carbide bits, `ALV` with `ALEM`, plus `TCT 12.7` comparison and `220V` warning.
+- **Arabic typo tolerance on explicit SKU Fast-Path:** Tolerate typos like `"كود النطة"` alongside `"كود البنطة"` / `"الكود"` / `"sku"`.
+- **Dedicated `technical_question` intent & acronym cleanup:** Consider dedicated intent if needed later; keep plain Egyptian Arabic (`القطر` instead of `CED`).
+
+## Resolved in `v1.2`–`v1.3`
+- [x] **Diameter & shank listing on browse/repeat (`"عندك أقطار إيه"`):** Handled deterministically via depth-aware `browse_escape_or_anti_repeat_fast_path`.
