@@ -1394,7 +1394,9 @@ class CoreEngine:
         raw_groups: List[Tuple[RequestedItemSpec, List[CandidateItem]]] = []
         all_skus: List[str] = []
         for sp in specs:
-            cands = self.matcher.search(sp, top_k=15)
+            req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
+            fetch_k = 30 if (sp.ced_mm is None and req_depth is not None and float(req_depth) >= 12.0) else 15
+            cands = self.matcher.search(sp, top_k=fetch_k)
             raw_groups.append((sp, cands))
             all_skus.extend(c.item_code for c in cands)
 
@@ -1436,6 +1438,32 @@ class CoreEngine:
             same_app_in_stock = [
                 c for c in in_stock_cands if _is_specialty_allowed(sp, c.family_code)
             ]
+
+            # Precedence #4a: Min-CEL depth coverage filter (filter out shorter CELs when sufficient CEL exists)
+            req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
+            if req_depth is not None and float(req_depth) > 0:
+                sufficient_cel = [
+                    c
+                    for c in same_app_in_stock
+                    if c.cel_mm is not None and float(c.cel_mm) >= float(req_depth) - 0.05
+                ]
+                if sufficient_cel:
+                    same_app_in_stock = sufficient_cel
+
+            # Deep-cut rigidity ordering: when ced_mm is unspecified and depth >= 15 mm, rank stiffer larger diameters first
+            if (
+                sp.ced_mm is None
+                and req_depth is not None
+                and float(req_depth) >= 15.0
+                and sp.sort_preference is None
+            ):
+                same_app_in_stock.sort(
+                    key=lambda c: (
+                        -(float(c.ced_mm) if c.ced_mm is not None else 0.0),
+                        -c.score,
+                        float(c.cel_mm) if c.cel_mm is not None else 999.0,
+                    )
+                )
 
             req_qty = sp.quantity
             best_avail = max((c.live.unreserved_stock for c in same_app_in_stock if c.live), default=0.0)

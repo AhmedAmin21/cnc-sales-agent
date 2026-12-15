@@ -79,3 +79,4 @@ U&D,milling_direction,UM&DM,Compression (Up & Down) spiral bit
 أكبر قطر,modifier,largest_ced,Answer with the largest available diameter first (not smallest)
 أكبر حاجة,modifier,largest_ced,Answer with the largest available size first
 number_before_type,syntax_rule,quantity,"A number before the bit type is quantity, e.g. '3 اند ميل 6 مل' = quantity 3 of 6 mm end mill"
+انزل / أنزل / عمق الحفر / طول النزول,attribute,board_thickness_mm_or_cel,"Cutting depth or board thickness (e.g. 'أنزل 20 ملم' = board_thickness_mm or cel_mm = 20 mm, NOT cutting diameter ced_mm); 'في المرة / في المشوار' refers to step-down per pass"
