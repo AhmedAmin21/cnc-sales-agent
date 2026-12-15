@@ -384,6 +384,76 @@ def _extract_allowed_numbers(
     return allowed, joined_norm
 
 
+EVALUATIVE_QUALITY_WORDS = (
+    "كويسة",
+    "كويسه",
+    "كويس",
+    "حلوة",
+    "حلوه",
+    "شغالة",
+    "شغاله",
+    "يعيش أطول",
+    "يعيش اطول",
+    "تعيش أطول",
+    "تعيش اطول",
+    "أحسن",
+    "احسن",
+    "أفضل",
+    "افضل",
+    "ممتازة",
+    "ممتازه",
+    "رأيك",
+    "رايك",
+    "تنفع",
+)
+PURCHASE_OR_REQUEST_BLOCKERS = (
+    "عاوز",
+    "عايز",
+    "محتاج",
+    "أعوز",
+    "اعوز",
+    "بكام",
+    "سعر",
+    "ابعتلي",
+    "ابعت",
+    "شوفلي",
+    "هات",
+    "هاتلي",
+    "اطلب",
+    "أطلب",
+)
+FINISHING_INTENT_WORDS = ("ونعم", "تنعيم", "تشطيب", "ناعم", "فنش")
+
+
+def _is_pure_evaluative_quality_question(message: str, guarded_out: ReaderOutput) -> bool:
+    """
+    True ONLY for pure evaluative/quality questions about a bit or material
+    (e.g., 'البنط الصلب دي كويسة', 'هل البنط الصلب كويسة') with NO purchase/request intent,
+    NO quantity/price/image ask, and NO explicit new numeric dimensions.
+    """
+    norm = normalize_digits(message or "").lower()
+    if not any(w in norm for w in EVALUATIVE_QUALITY_WORDS):
+        return False
+    # STRICT NON-CONFLICT GUARD: never intercept purchase/request/pricing asks!
+    if any(b in norm for b in PURCHASE_OR_REQUEST_BLOCKERS):
+        return False
+    if (
+        guarded_out.quantity is not None
+        or guarded_out.wants_price
+        or guarded_out.wants_images
+        or guarded_out.wants_list
+    ):
+        return False
+    has_explicit_dim = any(
+        any(
+            it.field_sources.get(f) == "explicit" and getattr(it, f, None) is not None
+            for f in ("ced_mm", "shank_d_mm", "cel_mm", "oal_mm", "board_thickness_mm")
+        )
+        for it in guarded_out.items
+    )
+    return not has_explicit_dim
+
+
 def _select_once_per_session_fact(
     message: str,
     guarded_out: ReaderOutput,
@@ -1810,6 +1880,7 @@ class CoreEngine:
             state.pending_spec_field = None
             state.last_asked_missing_sig = None
             state.troubleshooting_turns = 0
+            state.wants_finishing = False
             state.commercial_stage = "post_quotation"
             dry_tag = " (تجريبي)" if res.get("dry_run") else ""
             extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
@@ -1903,6 +1974,10 @@ class CoreEngine:
             and state.confirmed_specs
             and _is_incompatible_family_or_op_switch(guarded_out.items[0], state.confirmed_specs)
         )
+        if switched_family_or_op:
+            state.wants_finishing = False
+        if any(w in normalize_digits(message or "").lower() for w in FINISHING_INTENT_WORDS):
+            state.wants_finishing = True
         already_confirmed = (
             {}
             if switched_family_or_op
@@ -2051,6 +2126,7 @@ class CoreEngine:
                 state.last_asked_missing_sig = None
                 state.last_resolved_product = None
                 state.last_confirmed_qty = None
+                state.wants_finishing = False
                 state.troubleshooting_turns += 1
                 return (
                     DialogDecision(
@@ -2141,9 +2217,10 @@ class CoreEngine:
                 0.0,
             )
 
-        # Precedence #3: product_followup with displayed_products & NO spec/qty/price/image change
-        # -> Answer concisely in 1-2 sentences using displayed_products; NEVER re-list the full table!
-        if state.displayed_products and guarded_out.intent == "product_followup":
+        # Precedence #3: Pure evaluative/quality Q&A OR product_followup with displayed_products & NO spec/qty/price/image change
+        # -> Answer concisely in 1-2 sentences; NEVER hijack to browse_escape or re-list the full table!
+        is_pure_eval_qa = _is_pure_evaluative_quality_question(message, guarded_out)
+        if is_pure_eval_qa or (state.displayed_products and guarded_out.intent == "product_followup"):
             has_explicit_spec_change = any(
                 any(
                     it.field_sources.get(f) == "explicit" and getattr(it, f, None) is not None
@@ -2151,14 +2228,18 @@ class CoreEngine:
                 )
                 for it in guarded_out.items
             )
-            is_actionable_ref_or_order = bool(
-                guarded_out.quantity is not None
-                or guarded_out.wants_price
-                or guarded_out.wants_images
-                or guarded_out.wants_list
-                or guarded_out.referenced_displayed_positions
-                or guarded_out.referenced_attributes
-                or has_explicit_spec_change
+            is_actionable_ref_or_order = (
+                False
+                if is_pure_eval_qa
+                else bool(
+                    guarded_out.quantity is not None
+                    or guarded_out.wants_price
+                    or guarded_out.wants_images
+                    or guarded_out.wants_list
+                    or guarded_out.referenced_displayed_positions
+                    or guarded_out.referenced_attributes
+                    or has_explicit_spec_change
+                )
             )
             if not is_actionable_ref_or_order:
                 disp_mats = sorted(
@@ -2173,6 +2254,12 @@ class CoreEngine:
                         same_mat_note = "كل البنط المعروضة حالياً صلب، مرنة ومناسبة للخشب الطبيعي والأطوال الكبيرة."
                     else:
                         same_mat_note = f"كل البنط المعروضة حالياً من نفس الخامة ({m0})، فالفرق بينها في القطر والثبات."
+                elif not disp_mats:
+                    norm_qa = normalize_digits(message or "").lower()
+                    if "صلب" in norm_qa or "hss" in norm_qa:
+                        same_mat_note = "البنط الصلب مرنة وممتازة للخشب الطبيعي (زي الزان والأرو) والأطوال الكبيرة ومبتتقطمش بسهولة مع الصدمات، لكن في الـ MDF الكربيد أنسب."
+                    elif "كربيد" in norm_qa:
+                        same_mat_note = "الكربيد المصمت بيعيش أطول بكتير في الـ MDF والأكريليك والألومنيوم ويدي تشطيب أنعم، لكن في الخشب الطبيعي الصلب أأمن ضد الكسر."
                 v_prices = [p.price_egp for p in state.displayed_products if p.price_egp is not None]
                 v_skus = [p.sku for p in state.displayed_products]
                 disp_summary = [
@@ -2194,7 +2281,7 @@ class CoreEngine:
                         already_confirmed_specs=already_confirmed,
                         followup_context={
                             "do_not_relist_table": True,
-                            "answer_concisely_ar": "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار تاني، واختم بسؤال واحد قصير.",
+                            "answer_concisely_ar": "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، واختم بسؤال واحد قصير.",
                             "displayed_materials": disp_mats,
                             "same_material_note_ar": same_mat_note,
                             "displayed_summary": disp_summary,
@@ -2624,11 +2711,9 @@ class CoreEngine:
                         ImageAttachment(sku=p.sku, label_ar=p.family_name_ar, url=p.image_url)
                     )
 
-        # Precedence #4c: Roughing-only (REM) limitation note when customer asked for cutting + finishing
-        norm_msg_fin = normalize_digits(message or "").lower()
-        asked_finishing = any(w in norm_msg_fin for w in ("تنعيم", "تشطيب", "تقطيع وتنعيم", "فنش", "ناعم"))
+        # Precedence #4c: Roughing-only (REM) limitation note when customer asked for cutting + finishing (persisted in state.wants_finishing)
         shown_fams = {gl.family_code.upper() for gl in grouped_lines if gl.family_code}
-        if asked_finishing and "REM" in shown_fams and not (shown_fams & {"EM", "FEM", "SEM"}):
+        if state.wants_finishing and "REM" in shown_fams and not (shown_fams & {"EM", "FEM", "SEM"}):
             secondary_answers = list(secondary_answers) + [
                 "ملحوظة: بنطة التكسير المشرشرة (REM) مخصصة للتخشين والتكسير السريع وبتترك حافة خشنة، فبتحتاج تشطيب خفيف بعدها عشان التنعيم."
             ]

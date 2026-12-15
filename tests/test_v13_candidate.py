@@ -302,6 +302,58 @@ class TestV13Candidate(unittest.TestCase):
         short_single = "بنطة 6 مم كعب 6: 220 ج.م. محتاج كام قطعة؟"
         self.assertEqual(split_bubbles_deterministic([short_single]), [short_single])
 
+    def test_commit7_evaluative_qa_non_conflict_and_persisted_wants_finishing(self) -> None:
+        # (a) "البنط الصلب دي كويسة" with EMPTY displayed_products -> product_followup_qa_no_relist (NOT browse_escape!)
+        empty_disp = SessionState(
+            session_id="s_eval_qa",
+            confirmed_specs=RequestedItemSpec(workpiece="natural_wood", shank_d_mm=8.0, board_thickness_mm=25.0),
+            last_asked_missing_sig="ced_mm",
+        )
+        eng1, w1 = self._make_engine(
+            [ReaderOutput(intent="recommendation_incomplete", items=[RequestedItemSpec(tool_material="HSS")])]
+        )
+        r1, _ = eng1.run_turn("البنط الصلب دي كويسة", session_id="s_eval_qa", state=empty_disp)
+        self.assertEqual(r1.dialog_rule_fired, "product_followup_qa_no_relist")
+        self.assertEqual(w1.decisions[-1].grouped_variants, [])
+        assert w1.decisions[-1].followup_context is not None
+        self.assertIn("الصلب", w1.decisions[-1].followup_context["same_material_note_ar"])
+
+        # (b) "عاوز بنطة كويسة للخشب" -> MUST NOT trigger Q&A (routes to normal intake, zero conflict!)
+        eng2, _ = self._make_engine(
+            [ReaderOutput(intent="recommendation_incomplete", items=[RequestedItemSpec(workpiece="natural_wood")])]
+        )
+        r2, _ = eng2.run_turn("عاوز بنطة كويسة للخشب", session_id="s_no_conflict")
+        self.assertEqual(r2.dialog_rule_fired, "bundle_missing_specs_one_message")
+
+        # (c) wants_finishing=True persisted from Turn 1 still attaches REM roughing-only note on later turn,
+        # and resets cleanly on safety stop & incompatible family switch!
+        eng3, w3 = self._make_engine(
+            [
+                ReaderOutput(intent="recommendation_incomplete", items=[RequestedItemSpec(workpiece="natural_wood")]),
+                ReaderOutput(
+                    intent="direct_product",
+                    items=[
+                        RequestedItemSpec(
+                            family_code="REM",
+                            tool_material="HSS",
+                            ced_mm=8.0,
+                            shank_d_mm=8.0,
+                            field_sources={"family_code": "explicit", "ced_mm": "explicit", "shank_d_mm": "explicit"},
+                        )
+                    ],
+                ),
+            ]
+        )
+        _, s_t1 = eng3.run_turn("عايز حاجة أقطع ونعم بها في الخشب الطبيعي", session_id="s_fin")
+        self.assertTrue(s_t1.wants_finishing)
+
+        _, s_t2 = eng3.run_turn("هات 8 مم كعب 8", session_id="s_fin", state=s_t1)
+        self.assertTrue(any("تخشين" in s or "مشرشرة" in s for s in w3.decisions[-1].secondary_answers_ar))
+
+        # Safety stop resets wants_finishing
+        _, s_safe = eng3.run_turn("المكنة ولعت", session_id="s_fin", state=s_t2)
+        self.assertFalse(s_safe.wants_finishing)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -271,6 +271,7 @@ class SessionState(BaseModel):
     pending_spec_field: Optional[str] = None
     last_asked_missing_sig: Optional[str] = None
     troubleshooting_turns: int = 0
+    wants_finishing: bool = False
     shown_facts: List[str] = Field(default_factory=list)
     displayed_products: List[DisplayedProduct] = Field(default_factory=list)
     last_resolved_product: Optional[DisplayedProduct] = None
