@@ -7,3 +7,8 @@
 {"id": "SK_CN_03", "skill": "collets_and_nuts", "category": "nut_direct_pricing", "message": "عندكم صامولة ER25 وسعرها كام؟", "prior_context": null, "expected_rule": "smart_grouped_products", "expected_er": "ER25"}
 {"id": "SK_CN_04", "skill": "collets_and_nuts", "category": "collet_metric_inch_safety_qa", "message": "عندي بنطة كعب 6 مم ينفع أركبها على كولت 6.35؟", "prior_context": null, "expected_rule": "collet_technical_qa_writer", "expected_er": null}
 {"id": "SK_CN_05", "skill": "collets_and_nuts", "category": "ext_holder_lookup_and_safety", "message": "عندكم وصلة تطويلة سبندل ER20؟", "prior_context": null, "expected_rule": "smart_grouped_products", "expected_er": "ER20"}
+
+{"id": "SK_WS_01", "skill": "workshop_services", "category": "compound_resharpening_shortening", "message": "بتعملوا سن للبنط أو تقصير لطول البنطة؟", "prior_context": null, "expected_rule": "workshop_services_writer"}
+{"id": "SK_WS_02", "skill": "workshop_services", "category": "resharpening_feasibility_4mm", "message": "ينفع اسن بنط ال4مم", "prior_context": null, "expected_rule": "workshop_services_writer"}
+{"id": "SK_WS_03", "skill": "workshop_services", "category": "custom_manufacturing_pricing", "message": "طيب هحتاج تسعير تصنيع 6mm\n10mm\n12mm\n16mm", "prior_context": null, "expected_rule": "workshop_services_writer"}
+{"id": "SK_WS_04", "skill": "workshop_services", "category": "shipping_arrival_timing", "message": "لو شحنا انهاردة يوصل بكرة ولا بعد بكرة بأمر الله", "prior_context": null, "expected_rule": "workshop_services_writer"}
