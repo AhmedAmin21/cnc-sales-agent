@@ -2067,6 +2067,73 @@ class CoreEngine:
                 0.0,
             )
 
+        # Precedence #3: product_followup with displayed_products & NO spec/qty/price/image change
+        # -> Answer concisely in 1-2 sentences using displayed_products; NEVER re-list the full table!
+        if state.displayed_products and guarded_out.intent == "product_followup":
+            has_explicit_spec_change = any(
+                any(
+                    it.field_sources.get(f) == "explicit" and getattr(it, f, None) is not None
+                    for f in ("ced_mm", "shank_d_mm", "cel_mm", "oal_mm", "board_thickness_mm", "family_code")
+                )
+                for it in guarded_out.items
+            )
+            is_actionable_ref_or_order = bool(
+                guarded_out.quantity is not None
+                or guarded_out.wants_price
+                or guarded_out.wants_images
+                or guarded_out.wants_list
+                or guarded_out.referenced_displayed_positions
+                or guarded_out.referenced_attributes
+                or has_explicit_spec_change
+            )
+            if not is_actionable_ref_or_order:
+                disp_mats = sorted(
+                    {str(p.material_code or "").upper() for p in state.displayed_products if p.material_code}
+                )
+                same_mat_note = ""
+                if len(disp_mats) == 1:
+                    m0 = disp_mats[0]
+                    if m0 == "C":
+                        same_mat_note = "كل البنط المعروضة حالياً كربيد مصمت، فالفرق بينها في القطر والثبات مع العمق."
+                    elif m0 == "HSS":
+                        same_mat_note = "كل البنط المعروضة حالياً صلب، مرنة ومناسبة للخشب الطبيعي والأطوال الكبيرة."
+                    else:
+                        same_mat_note = f"كل البنط المعروضة حالياً من نفس الخامة ({m0})، فالفرق بينها في القطر والثبات."
+                v_prices = [p.price_egp for p in state.displayed_products if p.price_egp is not None]
+                v_skus = [p.sku for p in state.displayed_products]
+                disp_summary = [
+                    {
+                        "family": p.family_name_ar,
+                        "material": p.material_code,
+                        "ced_mm": p.specs.get("ced_mm"),
+                        "cel_mm": p.specs.get("cel_mm"),
+                        "shank_d_mm": p.specs.get("shank_d_mm"),
+                        "price_egp": p.price_egp,
+                    }
+                    for p in state.displayed_products[:4]
+                ]
+                return (
+                    DialogDecision(
+                        action="product_followup_qa",
+                        dialog_rule_fired="product_followup_qa_no_relist",
+                        grouped_variants=[],
+                        already_confirmed_specs=already_confirmed,
+                        followup_context={
+                            "do_not_relist_table": True,
+                            "answer_concisely_ar": "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار تاني، واختم بسؤال واحد قصير.",
+                            "displayed_materials": disp_mats,
+                            "same_material_note_ar": same_mat_note,
+                            "displayed_summary": disp_summary,
+                        },
+                        verified_prices=v_prices,
+                        verified_skus=v_skus,
+                        secondary_answers_ar=secondary_answers,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+
         # 8. Reference Resolver BEFORE any new catalog search!
         if state.displayed_products and (
             guarded_out.intent == "product_followup"

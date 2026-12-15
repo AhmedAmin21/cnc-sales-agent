@@ -400,6 +400,7 @@ class DialogDecision(BaseModel):
     images_to_attach: List[ImageAttachment] = Field(default_factory=list)
     company_fact_snippet: Optional[Dict[str, Any]] = None
     troubleshooting_snippet: Optional[Dict[str, Any]] = None
+    followup_context: Optional[Dict[str, Any]] = None
     safety_stop_required: bool = False
     refusal_flags: List[str] = Field(default_factory=list)
     secondary_answers_ar: List[str] = Field(default_factory=list)
