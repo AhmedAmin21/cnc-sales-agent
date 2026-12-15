@@ -421,8 +421,84 @@ PURCHASE_OR_REQUEST_BLOCKERS = (
     "هاتلي",
     "اطلب",
     "أطلب",
+    "رشحلي",
+    "ترشحلي",
+    "رشح لي",
+    "اختارلي",
+    "اقترحلي",
 )
 FINISHING_INTENT_WORDS = ("ونعم", "تنعيم", "تشطيب", "ناعم", "فنش")
+EXPLICIT_RECOMMENDATION_PHRASES = (
+    "رشحلي",
+    "ترشحلي",
+    "رشح لي",
+    "ترشح لي",
+    "شوفلي",
+    "شوف لي",
+    "الأنسب",
+    "الانسب",
+    "أنسب",
+    "انسب",
+    "اختارلي",
+    "اقترحلي",
+)
+COMPARISON_CUES = (
+    "الفرق بين",
+    "فرق بين",
+    "إيه الفرق",
+    "ايه الفرق",
+    "مقارنة بين",
+    "مقارنه بين",
+    "أحسن ولا",
+    "احسن ولا",
+    "أفضل ولا",
+    "افضل ولا",
+)
+MATERIAL_BIT_TYPE_TERMS = (
+    "فيديا",
+    "فديا",
+    "كربيد",
+    "صلب",
+    "tct",
+    "hss",
+    "ملحوم",
+    "مصمت",
+    "سن عدل",
+    "حلزوني",
+    "حلزونية",
+)
+
+
+def _is_explicit_recommendation_ask(message: str) -> bool:
+    norm = normalize_digits(message or "").lower()
+    return any(p in norm for p in EXPLICIT_RECOMMENDATION_PHRASES)
+
+
+def _is_pure_material_comparison(
+    message: str,
+    guarded_out: ReaderOutput,
+    already_confirmed: Dict[str, Any],
+) -> bool:
+    """
+    True when customer asks a conceptual material / bit-type comparison (e.g.,
+    'إيه الفرق بين بنطة الفيديا والبنطة الكربيد المصمت في تقطيع الـ MDF؟')
+    with NO explicit dimensions, NO quantity, and NO price lookup.
+    """
+    norm = normalize_digits(message or "").lower()
+    if not any(c in norm for c in COMPARISON_CUES):
+        return False
+    matched_terms = [t for t in MATERIAL_BIT_TYPE_TERMS if t in norm]
+    if len(matched_terms) < 2:
+        return False
+    if guarded_out.quantity is not None or guarded_out.wants_price or guarded_out.wants_images:
+        return False
+    dim_fields = ("ced_mm", "shank_d_mm", "cel_mm", "board_thickness_mm", "oal_mm")
+    if any(already_confirmed.get(f) is not None for f in dim_fields):
+        return False
+    for it in guarded_out.items:
+        if any(getattr(it, f, None) is not None for f in dim_fields):
+            return False
+    return True
 
 
 FOLLOWUP_QUESTION_OR_OBJECTION_WORDS = (
@@ -2147,6 +2223,29 @@ class CoreEngine:
             if fp is not None:
                 return fp, [], None, 0.0
 
+        # 4b. Pure Material / Bit-Type Comparison without dimensions (e.g., "إيه الفرق بين بنطة الفيديا والبنطة الكربيد المصمت في تقطيع الـ MDF؟")
+        # -> Answer concisely using sales_and_objections skill; NEVER dump unrelated catalog SKUs!
+        if _is_pure_material_comparison(message, guarded_out, already_confirmed):
+            return (
+                DialogDecision(
+                    action="material_comparison_qa",
+                    dialog_rule_fired="material_comparison_qa_writer",
+                    fast_path=False,
+                    grouped_variants=[],
+                    already_confirmed_specs=already_confirmed,
+                    active_skill="sales_and_objections",
+                    followup_context={
+                        "do_not_relist_table": True,
+                        "no_dimensions_given": True,
+                        "answer_concisely_ar": "قدّم مقارنة ورشة عملية وواضحة في 2–3 جمل بدون عرض قائمة منتجات عشوائية، واختم بسؤال واحد عن سمك اللوح ومقاس الكولت لو حابب ترشيح.",
+                    },
+                    secondary_answers_ar=secondary_answers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
         # 5. Troubleshooting & Safety Escalation (Stateful + SKU Grounded + Fast Human Handoff)
         if guarded_out.intent == "troubleshooting":
             is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
@@ -2379,6 +2478,7 @@ class CoreEngine:
                             fast_path=False,
                             resolved_products=matched_disp,
                             already_confirmed_specs=already_confirmed,
+                            active_skill="sales_and_objections",
                             followup_context={
                                 "do_not_relist_table": True,
                                 "answer_concisely_ar": "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير.",
@@ -2489,6 +2589,18 @@ class CoreEngine:
                 0.0,
             )
 
+        # Track optional On-Demand Skill (strictly None on standard catalog/spec/quotation turns!)
+        selected_skill: Optional[str] = None
+        is_explicit_rec = _is_explicit_recommendation_ask(message)
+        has_depth_or_shank = bool(
+            already_confirmed.get("board_thickness_mm") is not None
+            or already_confirmed.get("cel_mm") is not None
+            or already_confirmed.get("shank_d_mm") is not None
+        )
+        has_family_or_wp_ctx = bool(
+            already_confirmed.get("workpiece") or already_confirmed.get("family_code")
+        )
+
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
         if guarded_out.intent == "recommendation_incomplete":
             missing: List[str] = []
@@ -2500,10 +2612,31 @@ class CoreEngine:
                 missing.append("shank_d_mm")
             if already_confirmed.get("board_thickness_mm") is None and already_confirmed.get("cel_mm") is None:
                 missing.append("board_thickness_mm")
+
+            # Explicit recommendation ask ("رشحلي" / "شوفلي" / "الأنسب") when material + depth/shank are known
+            # -> Skip missing-diameter gate and recommend directly from matching in-stock options!
+            if missing and is_explicit_rec and has_family_or_wp_ctx and has_depth_or_shank:
+                selected_skill = "sales_and_objections"
+                if not guarded_out.items:
+                    guarded_out.items = [
+                        RequestedItemSpec(
+                            family_code=already_confirmed.get("family_code"),
+                            tool_material=already_confirmed.get("tool_material"),
+                            workpiece=already_confirmed.get("workpiece"),
+                            operation=already_confirmed.get("operation"),
+                            ced_mm=already_confirmed.get("ced_mm"),
+                            shank_d_mm=already_confirmed.get("shank_d_mm"),
+                            cel_mm=already_confirmed.get("cel_mm"),
+                            board_thickness_mm=already_confirmed.get("board_thickness_mm"),
+                            flutes=already_confirmed.get("flutes"),
+                        )
+                    ]
+                missing = []
+
             if missing:
                 missing_sig = "|".join(sorted(missing))
                 norm_msg = normalize_digits(message or "").lower()
-                has_family_or_wp = bool(already_confirmed.get("workpiece") or already_confirmed.get("family_code"))
+                has_family_or_wp = has_family_or_wp_ctx
                 is_browse_phrase = any(p in norm_msg for p in BROWSE_ESCAPE_PHRASES)
                 is_repeat_ask = bool(state.last_asked_missing_sig and state.last_asked_missing_sig == missing_sig)
 
@@ -2574,7 +2707,26 @@ class CoreEngine:
 
                     in_stock_shanks = sorted({c.shank_d_mm for c in in_stock_cands if c.shank_d_mm is not None})
                     in_stock_diams = sorted({c.ced_mm for c in in_stock_cands if c.ced_mm is not None})
-                    if in_stock_shanks or in_stock_diams:
+
+                    # Single-option browse_escape: when ONLY ONE in-stock diameter covers the known depth/shank,
+                    # NEVER ask "محتاج أنهي قطر فيهم؟" — recommend that in-stock product directly!
+                    if len(in_stock_diams) == 1 and has_depth_or_shank:
+                        selected_skill = "sales_and_objections"
+                        rec_spec = RequestedItemSpec(
+                            family_code=already_confirmed.get("family_code"),
+                            tool_material=already_confirmed.get("tool_material"),
+                            workpiece=already_confirmed.get("workpiece"),
+                            operation=already_confirmed.get("operation"),
+                            ced_mm=in_stock_diams[0],
+                            shank_d_mm=already_confirmed.get("shank_d_mm"),
+                            cel_mm=already_confirmed.get("cel_mm"),
+                            board_thickness_mm=already_confirmed.get("board_thickness_mm"),
+                            flutes=already_confirmed.get("flutes"),
+                            field_sources={"ced_mm": "inferred"},
+                        )
+                        guarded_out.items = [rec_spec]
+                        missing = []
+                    elif in_stock_shanks or in_stock_diams:
                         parts_ar: List[str] = []
                         if in_stock_shanks:
                             sh_str = "، ".join(f"{_fmt_num(x)} مم" for x in in_stock_shanks[:8])
@@ -2619,6 +2771,7 @@ class CoreEngine:
                             erp_ms,
                         )
 
+            if missing:
                 state.pending_question_fields = missing
                 state.pending_spec_field = missing[0] if len(missing) == 1 else None
                 state.last_asked_missing_sig = missing_sig
@@ -2635,6 +2788,25 @@ class CoreEngine:
                     None,
                     0.0,
                 )
+
+        # Also activate sales_and_objections skill when customer explicitly asks for a recommendation
+        # even if Reader classified the turn as direct_product!
+        if is_explicit_rec and has_family_or_wp_ctx and has_depth_or_shank:
+            selected_skill = "sales_and_objections"
+            if not guarded_out.items:
+                guarded_out.items = [
+                    RequestedItemSpec(
+                        family_code=already_confirmed.get("family_code"),
+                        tool_material=already_confirmed.get("tool_material"),
+                        workpiece=already_confirmed.get("workpiece"),
+                        operation=already_confirmed.get("operation"),
+                        ced_mm=already_confirmed.get("ced_mm"),
+                        shank_d_mm=already_confirmed.get("shank_d_mm"),
+                        cel_mm=already_confirmed.get("cel_mm"),
+                        board_thickness_mm=already_confirmed.get("board_thickness_mm"),
+                        flutes=already_confirmed.get("flutes"),
+                    )
+                ]
 
         # 11. Product Search + Live ERPNext Enrichment
         if not guarded_out.items:
@@ -2825,6 +2997,7 @@ class CoreEngine:
                 recommended_stocks=r_stocks,
                 images_to_attach=images_to_attach,
                 short_fact_ar=_select_once_per_session_fact(message, guarded_out, state),
+                active_skill=selected_skill,
                 secondary_answers_ar=secondary_answers,
                 requested_qty=guarded_out.quantity,
             ),
