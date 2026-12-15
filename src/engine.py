@@ -157,6 +157,37 @@ COLLET_QA_TRIGGERS = (
 )
 COLLET_COMPAT_SAFETY_VERBS = ("ينفع", "يركب", "أركب", "اركب", "أركبها", "اركبها", "تركب", "تطابق", "يطابق")
 TOOL_HOLDING_MENTION_WORDS = ("كولت", "صامولة", "صاموله", "تطويلة", "تطويله", "مفتاح كولت", "سبندل")
+WORKSHOP_RESHARPENING_RE = re.compile(
+    r"(?:سن\s+(?:ال)?بنط|سن\s+للبنط|إعادة\s+سن|اعاد[ةه]\s+سن|شحذ|تسنين|"
+    r"(?:^|[\s،؟?!])(?:بتسنو?ا?|تتسن|يتسنو?ا?|بنسن|[أا]سن(?:هم|ها)?)(?=$|[\s،؟?.!])|"
+    r"\bresharpen\w*)",
+    re.IGNORECASE,
+)
+WORKSHOP_BIT_SHORTENING_RE = re.compile(
+    r"(?:تقصير|بتقصرو?ا?|تقصرو?ا?|تقصّر|\bshorten\w*)",
+    re.IGNORECASE,
+)
+WORKSHOP_CUSTOM_MFG_RE = re.compile(
+    r"(?:تصنيع(?:\s+مخصوص)?|بتصنعو?ا?|تصنعو?ا?|عمول[ةه]|تفصيل\s+بنط|مخصوص\s+من\s+عمود|\bcustom\s+manufactur\w*)",
+    re.IGNORECASE,
+)
+WORKSHOP_SHIPPING_RE = re.compile(
+    r"(?:شحن|بتشحنو?ا?|نشحن|شحنا|توصيل|هتوصل|يوصل\s+بكر[ةه]|الموقف|شرك[ةه]\s+الشحن)",
+    re.IGNORECASE,
+)
+WORKSHOP_LOCATION_HOURS_RE = re.compile(
+    r"(?:عنوان(?:كم|كوا)?|مكان(?:كم|كوا)?|فين\s+(?:المصنع|الفرع|الشرك[ةه])|مواعيد\s+(?:الشغل|العمل)|فاتحين\s+لحد|استلام\s+من\s+(?:الفرع|المصنع)|مين\s+[حهي]ستلم)",
+    re.IGNORECASE,
+)
+WORKSHOP_CATALOG_PDF_RE = re.compile(r"(?:كتالوج|الكتالوج|\bpdf\b)", re.IGNORECASE)
+WORKSHOP_RESHARP_NUANCE_RE = re.compile(
+    r"(?:ينفع|ممكن|ينفعش|سعر\s+السن|بكام|بتتسن|يتسن|\d+\s*(?:مم|ملي|مل|mm))",
+    re.IGNORECASE,
+)
+WORKSHOP_SHIPPING_NUANCE_RE = re.compile(
+    r"(?:بكر[ةه]|بعد\s+بكر[ةه]|انهارد[ةه]|النهارد[ةه]|امتى|إمتى|يوصل|هيوصل|السبت|الجمع[ةه]|[أا]جاز[ةه]|الساع[ةه]|كام\s+يوم|قد\s+[إا]يه)",
+    re.IGNORECASE,
+)
 SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
 STONE_WORKPIECES = {"marble_granite"}
@@ -1681,6 +1712,120 @@ def _build_company_fast_path(
     return None
 
 
+def _detect_workshop_service_topics(message: str, reader_out: ReaderOutput) -> List[str]:
+    """
+    Deterministically detect company/workshop service topics from customer text + Reader metadata.
+    Strictly guards against false positives on cutting-bit turns (e.g., 'سن واحد' = 1-flute != resharpening).
+    """
+    text = (message or "").translate(ARABIC_TO_LATIN_DIGITS)
+    topic = (reader_out.company_topic or "").strip().lower()
+    sec = {str(s or "").strip().lower() for s in (reader_out.secondary_intents or [])}
+
+    found: List[str] = []
+
+    def _add(name: str) -> None:
+        if name not in found:
+            found.append(name)
+
+    if topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text):
+        _add("resharpening")
+    if topic in ("bit_shortening", "shortening") or WORKSHOP_BIT_SHORTENING_RE.search(text):
+        _add("bit_shortening")
+    if topic in ("custom_manufacturing", "custom", "manufacturing") or WORKSHOP_CUSTOM_MFG_RE.search(text):
+        _add("custom_manufacturing")
+    if (
+        topic == "shipping"
+        or bool(sec & {"shipping", "shipping_time", "delivery", "delivery_time"})
+        or WORKSHOP_SHIPPING_RE.search(text)
+    ):
+        _add("shipping")
+    if (
+        topic in ("location", "hours", "address", "location_hours")
+        or bool(sec & {"location", "address", "hours"})
+        or WORKSHOP_LOCATION_HOURS_RE.search(text)
+    ):
+        _add("location_hours")
+    if topic == "catalog_pdf" or WORKSHOP_CATALOG_PDF_RE.search(text):
+        _add("catalog_pdf")
+
+    return found
+
+
+def _build_workshop_services_decision(
+    message: str,
+    reader_out: ReaderOutput,
+    already_confirmed: Dict[str, Any],
+    secondary_answers: List[str],
+) -> Optional[DialogDecision]:
+    """
+    Route compound service questions (2+ topics), custom manufacturing / bit shortening,
+    or nuanced resharpening/shipping edge questions to Stage-3 Writer with `workshop_services`
+    skill + strictly verified slices from `data/company_facts.yaml` (and ZERO product dump).
+    Simple single-topic company queries stay on zero-LLM Fast-Path.
+    """
+    if reader_out.discount_requested or reader_out.payment_number_requested:
+        return None
+
+    topics = _detect_workshop_service_topics(message, reader_out)
+    if not topics:
+        return None
+
+    norm_text = (message or "").translate(ARABIC_TO_LATIN_DIGITS)
+    is_compound = len(topics) >= 2
+    has_non_fastpath_service = any(
+        t in ("custom_manufacturing", "bit_shortening", "catalog_pdf") for t in topics
+    )
+    is_nuanced_resharpening = ("resharpening" in topics) and bool(
+        WORKSHOP_RESHARP_NUANCE_RE.search(norm_text)
+    )
+    is_nuanced_shipping = ("shipping" in topics) and bool(
+        WORKSHOP_SHIPPING_NUANCE_RE.search(norm_text)
+    )
+
+    if not (is_compound or has_non_fastpath_service or is_nuanced_resharpening or is_nuanced_shipping):
+        return None
+
+    facts = load_company_facts()
+    services = facts.get("services") or {}
+    company = facts.get("company") or {}
+    fact_slice: Dict[str, Any] = {}
+    for t in topics:
+        if t == "resharpening" and services.get("resharpening"):
+            fact_slice["resharpening"] = services["resharpening"]
+        elif t == "bit_shortening" and services.get("bit_shortening"):
+            fact_slice["bit_shortening"] = services["bit_shortening"]
+        elif t == "custom_manufacturing" and services.get("custom_manufacturing"):
+            fact_slice["custom_manufacturing"] = services["custom_manufacturing"]
+        elif t == "catalog_pdf" and services.get("catalog_pdf"):
+            fact_slice["catalog_pdf"] = services["catalog_pdf"]
+        elif t == "shipping" and facts.get("shipping"):
+            fact_slice["shipping"] = facts["shipping"]
+        elif t == "location_hours":
+            fact_slice["location_hours"] = {
+                "address_ar": company.get("address_ar", ""),
+                "working_hours_ar": company.get("working_hours_ar", ""),
+            }
+
+    return DialogDecision(
+        action="workshop_services_reply",
+        dialog_rule_fired="workshop_services_writer",
+        fast_path=False,
+        grouped_variants=[],
+        already_confirmed_specs=already_confirmed,
+        company_fact_snippet=fact_slice,
+        active_skill="workshop_services",
+        followup_context={
+            "asked_topics": topics,
+            "no_product_dump": True,
+            "answer_all_topics_from_facts_ar": (
+                "أجب على كل الخدمات والاستفسارات المطلوبة في الرسالة اعتماداً فقط على company_fact_snippet "
+                "بدون اختراع أسعار أو مواعيد تسليم مؤكدة أو عرض قائمة منتجات."
+            ),
+        },
+        secondary_answers_ar=secondary_answers,
+    )
+
+
 def _normalize_short_phrase(message: str) -> str:
     return re.sub(r"[\s\.,،؟?!:;\-\(\)\[\]\"']+", " ", (message or "").strip().lower()).strip()
 
@@ -2351,6 +2496,14 @@ class CoreEngine:
             if sku_dec is not None:
                 return sku_dec, [], None, 0.0
 
+        # Pre-compute deterministic workshop service topics so custom manufacturing / resharpening /
+        # bit shortening inquiries (e.g. "تسعير تصنيع 6mm 10mm") are never hijacked by empty-cart quotation.
+        ws_service_topics = _detect_workshop_service_topics(message, guarded_out)
+        is_explicit_workshop_service = any(
+            t in ("resharpening", "bit_shortening", "custom_manufacturing", "catalog_pdf")
+            for t in ws_service_topics
+        )
+
         # 3. Phase 4 Controlled Draft Quotation Workflow (Fix #1: NEVER hijack unrelated product/SKU questions!)
         bare_yes = _is_bare_affirmative(message)
         if state.commercial_stage == "post_quotation" and state.created_quotation_id and bare_yes:
@@ -2366,6 +2519,10 @@ class CoreEngine:
             "recommendation_confused",
             "troubleshooting",
             "company_info",
+        ) or (
+            is_explicit_workshop_service
+            and not state.quotation_cart
+            and not state.pending_quotation_confirmation
         )
         has_new_cust = (not is_unrelated_product_or_info) and _has_new_customer_info(
             guarded_out.customer_info, state.customer_info
@@ -2385,13 +2542,31 @@ class CoreEngine:
             )
             return dec, [], None, 0.0
 
-        # 4. Company info & commercial guards (Fast-Path)
+        # 4. Company info, workshop services & commercial guards
         # Do NOT let commercial_guard_fast_path swallow natural price-value questions like "ليه اول واحدة غالية كدا"
         is_q_or_obj = _is_followup_question_or_objection(message)
+        if (guarded_out.discount_requested and not is_q_or_obj) or (
+            guarded_out.payment_number_requested and state.commercial_stage != "payment"
+        ):
+            fp = _build_company_fast_path(guarded_out, state.commercial_stage)
+            if fp is not None:
+                return fp, [], None, 0.0
+
+        # 4a. Compound / nuanced workshop services (resharpening + bit_shortening, custom manufacturing,
+        #     nuanced resharpening feasibility, or shipping timing edge questions) -> Writer + workshop_services skill
         if (
-            (guarded_out.intent == "company_info" and not (is_q_or_obj and not guarded_out.company_topic and not guarded_out.payment_number_requested))
-            or (guarded_out.discount_requested and not is_q_or_obj)
-            or (guarded_out.payment_number_requested and state.commercial_stage != "payment")
+            guarded_out.intent == "company_info"
+            or is_explicit_workshop_service
+            or ("shipping" in ws_service_topics and not guarded_out.items)
+        ):
+            ws_dec = _build_workshop_services_decision(
+                message, guarded_out, already_confirmed, secondary_answers
+            )
+            if ws_dec is not None:
+                return ws_dec, [], None, 0.0
+
+        if guarded_out.intent == "company_info" and not (
+            is_q_or_obj and not guarded_out.company_topic and not guarded_out.payment_number_requested
         ):
             fp = _build_company_fast_path(guarded_out, state.commercial_stage)
             if fp is not None:
