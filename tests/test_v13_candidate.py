@@ -354,6 +354,54 @@ class TestV13Candidate(unittest.TestCase):
         _, s_safe = eng3.run_turn("المكنة ولعت", session_id="s_fin", state=s_t2)
         self.assertFalse(s_safe.wants_finishing)
 
+    def test_commit8_reference_fast_path_does_not_hijack_questions(self) -> None:
+        disp_acrylic = SessionState(
+            session_id="s_ref_qa",
+            displayed_products=[
+                DisplayedProduct(position=1, sku="C-100397", item_name="C-ALEM8", family_code="ALEM", family_name_ar="بنطة ألومنيوم/أكريليك كربيد", material_code="C", specs={"ced_mm": 8.0, "cel_mm": 22.0, "shank_d_mm": 8.0}, price_egp=1045.0, available_qty=8.0, image_url="https://erp.cncleaders.com/files/c1.jpg"),
+                DisplayedProduct(position=2, sku="C-100215", item_name="C-ALEM6", family_code="ALEM", family_name_ar="بنطة ألومنيوم/أكريليك كربيد", material_code="C", specs={"ced_mm": 6.0, "cel_mm": 22.0, "shank_d_mm": 6.0}, price_egp=635.0, available_qty=8.0, image_url="https://erp.cncleaders.com/files/c2.jpg"),
+            ],
+        )
+        # (a) "ليه اول واحدة غالية كدا" -> reaches Writer (NOT displayed_reference_resolved_fast_path!)
+        eng1, w1 = self._make_engine(
+            [ReaderOutput(intent="product_followup", referenced_displayed_positions=[1], wants_price=True)]
+        )
+        r1, _ = eng1.run_turn("ليه اول واحدة غالية كدا", session_id="s_ref_qa", state=disp_acrylic)
+        self.assertFalse(r1.fast_path)
+        self.assertEqual(r1.dialog_rule_fired, "displayed_reference_qa_writer")
+        self.assertEqual(w1.decisions[-1].resolved_products[0].sku, "C-100397")
+
+        # (b) "البنط الصلب اللي انا اخترتها دي كويسة للشغل" -> reaches Writer (NOT fast-path!)
+        disp_hss = SessionState(
+            session_id="s_ref_hss",
+            displayed_products=[
+                DisplayedProduct(position=1, sku="H-100108", item_name="HSS-REM8-2F", family_code="REM", family_name_ar="بنطة تكسير مشرشرة صلب", material_code="HSS", specs={"ced_mm": 8.0, "cel_mm": 30.0, "shank_d_mm": 8.0, "flutes": 2}, price_egp=165.0, available_qty=6.0, image_url="https://erp.cncleaders.com/files/h1.jpg"),
+            ],
+        )
+        eng2, _ = self._make_engine(
+            [ReaderOutput(intent="product_followup", referenced_displayed_positions=[1])]
+        )
+        r2, _ = eng2.run_turn("البنط الصلب اللي انا اخترتها دي كويسة للشغل", session_id="s_ref_hss", state=disp_hss)
+        self.assertFalse(r2.fast_path)
+        self.assertIn(r2.dialog_rule_fired, ("displayed_reference_qa_writer", "product_followup_qa_no_relist"))
+
+        # (c) Direct selection "هاخد ال 2 ريشة" & quantity+image "2 بس عاوز صورة" STILL resolve on Fast-Path!
+        eng3, _ = self._make_engine(
+            [
+                ReaderOutput(intent="product_followup", referenced_displayed_positions=[1]),
+                ReaderOutput(intent="product_followup", referenced_displayed_positions=[1], quantity=2, wants_images=True),
+            ]
+        )
+        r3, s3 = eng3.run_turn("هاخد ال 2 ريشة", session_id="s_sel", state=disp_hss)
+        self.assertTrue(r3.fast_path)
+        self.assertEqual(r3.dialog_rule_fired, "displayed_reference_resolved_fast_path")
+
+        r4, _ = eng3.run_turn("2 بس عاوز صورة", session_id="s_sel", state=s3)
+        self.assertTrue(r4.fast_path)
+        self.assertEqual(r4.dialog_rule_fired, "displayed_reference_resolved_fast_path")
+        self.assertEqual(len(r4.images), 1)
+        self.assertIn("330", r4.bubbles[0])
+
 
 if __name__ == "__main__":
     unittest.main()

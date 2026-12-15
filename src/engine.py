@@ -425,6 +425,43 @@ PURCHASE_OR_REQUEST_BLOCKERS = (
 FINISHING_INTENT_WORDS = ("ونعم", "تنعيم", "تشطيب", "ناعم", "فنش")
 
 
+FOLLOWUP_QUESTION_OR_OBJECTION_WORDS = (
+    "ليه",
+    "ليش",
+    "غالي",
+    "غالية",
+    "غاليه",
+    "أرخص",
+    "ارخص",
+    "كويسة",
+    "كويسه",
+    "كويس",
+    "حلوة",
+    "حلوه",
+    "شغالة",
+    "شغاله",
+    "تنفع",
+    "الفرق",
+    "فرق",
+    "أحسن",
+    "احسن",
+    "أفضل",
+    "افضل",
+    "يعيش",
+    "تعيش",
+    "رأيك",
+    "رايك",
+    "تستاهل",
+    "تستحق",
+)
+
+
+def _is_followup_question_or_objection(message: str) -> bool:
+    """True when customer asks a natural why/value/quality question or price objection."""
+    norm = normalize_digits(message or "").lower()
+    return any(w in norm for w in FOLLOWUP_QUESTION_OR_OBJECTION_WORDS)
+
+
 def _is_pure_evaluative_quality_question(message: str, guarded_out: ReaderOutput) -> bool:
     """
     True ONLY for pure evaluative/quality questions about a bit or material
@@ -2099,9 +2136,11 @@ class CoreEngine:
             return dec, [], None, 0.0
 
         # 4. Company info & commercial guards (Fast-Path)
+        # Do NOT let commercial_guard_fast_path swallow natural price-value questions like "ليه اول واحدة غالية كدا"
+        is_q_or_obj = _is_followup_question_or_objection(message)
         if (
-            guarded_out.intent == "company_info"
-            or guarded_out.discount_requested
+            (guarded_out.intent == "company_info" and not (is_q_or_obj and not guarded_out.company_topic and not guarded_out.payment_number_requested))
+            or (guarded_out.discount_requested and not is_q_or_obj)
             or (guarded_out.payment_number_requested and state.commercial_stage != "payment")
         ):
             fp = _build_company_fast_path(guarded_out, state.commercial_stage)
@@ -2320,6 +2359,61 @@ class CoreEngine:
                     0.0,
                 )
             if matched_disp:
+                # Do NOT hijack natural questions/objections (e.g., "ليه اول واحدة غالية كدا",
+                # "البنط الصلب اللي انا اخترتها دي كويسة للشغل") into rigid price/selection Fast-Path!
+                if _is_followup_question_or_objection(message) and not (
+                    guarded_out.quantity is not None or guarded_out.wants_images
+                ):
+                    v_prices_qa = [
+                        p.price_egp
+                        for p in state.displayed_products
+                        if p.price_egp is not None
+                    ]
+                    v_skus_qa = [p.sku for p in state.displayed_products]
+                    r_stocks_qa = [p.available_qty for p in matched_disp]
+                    state.last_resolved_product = matched_disp[0]
+                    return (
+                        DialogDecision(
+                            action="product_followup_qa",
+                            dialog_rule_fired="displayed_reference_qa_writer",
+                            fast_path=False,
+                            resolved_products=matched_disp,
+                            already_confirmed_specs=already_confirmed,
+                            followup_context={
+                                "do_not_relist_table": True,
+                                "answer_concisely_ar": "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير.",
+                                "resolved_summary": [
+                                    {
+                                        "family": p.family_name_ar,
+                                        "material": p.material_code,
+                                        "specs": p.specs,
+                                        "price_egp": p.price_egp,
+                                    }
+                                    for p in matched_disp[:3]
+                                ],
+                                "all_displayed_summary": [
+                                    {
+                                        "position": p.position,
+                                        "family": p.family_name_ar,
+                                        "material": p.material_code,
+                                        "ced_mm": p.specs.get("ced_mm"),
+                                        "cel_mm": p.specs.get("cel_mm"),
+                                        "shank_d_mm": p.specs.get("shank_d_mm"),
+                                        "price_egp": p.price_egp,
+                                    }
+                                    for p in state.displayed_products[:4]
+                                ],
+                            },
+                            verified_prices=v_prices_qa,
+                            verified_skus=v_skus_qa,
+                            recommended_stocks=r_stocks_qa,
+                            secondary_answers_ar=secondary_answers,
+                        ),
+                        [],
+                        None,
+                        0.0,
+                    )
+
                 # Fast-Path direct price/image + Python line-total calculation!
                 lines: List[str] = []
                 images: List[ImageAttachment] = []
