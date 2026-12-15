@@ -2269,6 +2269,54 @@ class CoreEngine:
                         c for c in cands
                         if (not erp_err) and live_map.get(c.item_code) and live_map[c.item_code].in_stock
                     ]
+                    known_depth = (
+                        already_confirmed.get("board_thickness_mm")
+                        if already_confirmed.get("board_thickness_mm") is not None
+                        else already_confirmed.get("cel_mm")
+                    )
+                    if known_depth is not None and float(known_depth) > 0:
+                        depth_ok = [
+                            c
+                            for c in in_stock_cands
+                            if c.cel_mm is not None and float(c.cel_mm) >= float(known_depth) - 0.05
+                        ]
+                        if not depth_ok:
+                            max_cel = max(
+                                (float(c.cel_mm) for c in in_stock_cands if c.cel_mm is not None),
+                                default=0.0,
+                            )
+                            max_note = (
+                                f" (أطول سلاح متاح حالياً {_fmt_num(max_cel)} مم)"
+                                if max_cel > 0
+                                else ""
+                            )
+                            state.pending_question_fields = missing
+                            state.pending_spec_field = missing[0] if len(missing) == 1 else None
+                            state.last_asked_missing_sig = None
+                            return (
+                                DialogDecision(
+                                    action="browse_available_options",
+                                    dialog_rule_fired="browse_escape_or_anti_repeat_fast_path",
+                                    fast_path=True,
+                                    fast_path_bubbles=[
+                                        f"للأسف يا هندسة مفيش حالياً في المخزن بنط في الفئة دي طول سلاحها يغطي {_fmt_num(float(known_depth))} مم{max_note}. تحب نشوفلك عمق أقل أو خامة تانية؟"
+                                    ],
+                                    missing_fields=missing,
+                                    already_confirmed_specs=already_confirmed,
+                                    existence_summary={
+                                        "available_shanks_mm": [],
+                                        "available_diameters_mm": [],
+                                        "requested_depth_mm": float(known_depth),
+                                        "max_available_cel_mm": max_cel,
+                                    },
+                                    secondary_answers_ar=secondary_answers,
+                                ),
+                                [],
+                                None,
+                                erp_ms,
+                            )
+                        in_stock_cands = depth_ok
+
                     in_stock_shanks = sorted({c.shank_d_mm for c in in_stock_cands if c.shank_d_mm is not None})
                     in_stock_diams = sorted({c.ced_mm for c in in_stock_cands if c.ced_mm is not None})
                     if in_stock_shanks or in_stock_diams:
@@ -2279,9 +2327,21 @@ class CoreEngine:
                         if in_stock_diams and "ced_mm" in missing:
                             dm_str = "، ".join(f"{_fmt_num(x)} مم" for x in in_stock_diams[:8])
                             parts_ar.append(f"والأقطار المتاحة: {dm_str}")
-                        ask_tail = "محتاج أنهي كعب فيهم وسمك اللوح عندك كام مم؟"
-                        if "shank_d_mm" not in missing and "board_thickness_mm" in missing:
-                            ask_tail = "سمك اللوح عندك كام مم؟"
+                        # Respect already-known depth/thickness: NEVER re-ask for board_thickness_mm when known!
+                        if "board_thickness_mm" in missing:
+                            if "shank_d_mm" not in missing:
+                                ask_tail = "سمك اللوح عندك كام مم؟"
+                            else:
+                                ask_tail = "محتاج أنهي كعب فيهم وسمك اللوح عندك كام مم؟"
+                        else:
+                            if "shank_d_mm" in missing and "ced_mm" in missing:
+                                ask_tail = "محتاج أنهي كعب وقطر فيهم؟"
+                            elif "shank_d_mm" in missing:
+                                ask_tail = "محتاج أنهي كعب فيهم؟"
+                            elif "ced_mm" in missing:
+                                ask_tail = "محتاج أنهي قطر فيهم؟"
+                            else:
+                                ask_tail = "محتاج أنهي مقاس فيهم؟"
                         state.pending_question_fields = missing
                         state.pending_spec_field = missing[0] if len(missing) == 1 else None
                         state.last_asked_missing_sig = None
