@@ -520,6 +520,21 @@ def _select_approved_guidance(
     if active_fams & {"COLLET", "NUT", "EXT_HOLDER", "SPANNER"}:
         _add("collet_rules")
 
+    # 2b. Deep-cut acrylic / plastic (>= 12 mm) -> inject plastic_acrylic_melting (step-down warning)
+    deep_plastic = False
+    for it in guarded_out.items:
+        wp = (it.workpiece or "").lower()
+        depth_v = it.board_thickness_mm if it.board_thickness_mm is not None else it.cel_mm
+        if (
+            (wp in ("acrylic", "pvc", "plastic") or any(w in norm for w in ("بلاستيك", "أكريليك", "اكريليك", "pvc")))
+            and depth_v is not None
+            and float(depth_v) >= 12.0
+        ):
+            deep_plastic = True
+            break
+    if deep_plastic:
+        _add("plastic_acrylic_melting")
+
     # 3. Two-option sales framing ONLY when matched in-stock results have BOTH economy & pro/carbide tiers
     if groups and len(selected_keys) < 2:
         has_economy = False
@@ -537,14 +552,39 @@ def _select_approved_guidance(
 
     if not selected_keys:
         return None
-    return [
-        {
-            "id": k,
-            "title_ar": snippets[k].get("title_ar", ""),
-            "points_ar": snippets[k].get("points_ar") or [],
-        }
-        for k in selected_keys
-    ]
+
+    result: List[Dict[str, Any]] = []
+    for k in selected_keys:
+        pts = list(snippets[k].get("points_ar") or [])
+        # 4. Same-material context hint for durability follow-ups when all displayed products share one material
+        if k == "durability_comparison" and state.displayed_products:
+            disp_mats = {
+                str(p.material_code or "").upper()
+                for p in state.displayed_products
+                if p.material_code
+            }
+            if len(disp_mats) == 1:
+                only_mat = next(iter(disp_mats))
+                if only_mat == "C":
+                    pts.append(
+                        "ملاحظة: كل البنط المعروضة حالياً كربيد مصمت، فالفرق بينها في القطر والثبات مع العمق (القطر الأكبر أثبت وأقل اهتزازاً في الأعماق)."
+                    )
+                elif only_mat == "HSS":
+                    pts.append(
+                        "ملاحظة: كل البنط المعروضة حالياً صلب، فالفرق بينها في القطر والثبات مع العمق."
+                    )
+                else:
+                    pts.append(
+                        f"ملاحظة: كل البنط المعروضة حالياً من نفس الخامة ({only_mat})، فالفرق بينها في القطر والثبات مع العمق."
+                    )
+        result.append(
+            {
+                "id": k,
+                "title_ar": snippets[k].get("title_ar", ""),
+                "points_ar": pts,
+            }
+        )
+    return result
 
 
 def normalize_digits(text: str) -> str:
@@ -618,6 +658,37 @@ def _extract_allowed_numbers(
                 allowed.add(round(float(v), 3))
 
     return allowed, joined_norm
+
+
+def _is_incompatible_family_or_op_switch(
+    item: RequestedItemSpec,
+    prior: Optional[RequestedItemSpec],
+) -> bool:
+    """True when current turn explicitly switches to an incompatible family_code or operation."""
+    if prior is None:
+        return False
+    prev_fam = (prior.family_code or "").upper()
+    new_fam = (item.family_code or "").upper()
+    if prev_fam and new_fam and new_fam != prev_fam:
+        compat = FAMILY_COMPATIBILITY.get(prev_fam, {prev_fam})
+        if new_fam not in compat:
+            return True
+    prev_op = (prior.operation or "").lower()
+    new_op = (item.operation or "").lower()
+    if prev_op and new_op and new_op != prev_op:
+        # Compatible operation pairs: cutting <-> roughing; carving_3d <-> v_carving
+        compat_ops = {
+            "cutting": {"cutting", "roughing"},
+            "roughing": {"roughing", "cutting", "carving_3d"},
+            "carving_3d": {"carving_3d", "roughing", "v_carving"},
+            "v_carving": {"v_carving", "carving_3d"},
+            "profiling": {"profiling"},
+            "drilling": {"drilling"},
+            "collet_accessory": {"collet_accessory"},
+        }
+        if new_op not in compat_ops.get(prev_op, {prev_op}):
+            return True
+    return False
 
 
 def apply_number_and_unit_guard(
@@ -697,6 +768,26 @@ def apply_number_and_unit_guard(
 
         if item.quantity is None and guarded.quantity is not None and len(guarded.items) == 1:
             item.set_with_provenance("quantity", guarded.quantity, "explicit")
+
+        # Family/operation switch isolation: strip inherited non-explicit context slots (e.g., ALEM -> PROFILE)
+        if state and state.confirmed_specs and _is_incompatible_family_or_op_switch(item, state.confirmed_specs):
+            for stale_fld in (
+                "ced_mm",
+                "shank_d_mm",
+                "cel_mm",
+                "oal_mm",
+                "board_thickness_mm",
+                "workpiece",
+                "tool_material",
+                "flutes",
+                "milling_direction",
+                "brand_or_alloy",
+                "exact_sku",
+            ):
+                if getattr(item, stale_fld, None) is not None and item.field_sources.get(stale_fld) != "explicit":
+                    setattr(item, stale_fld, None)
+                    item.field_sources.pop(stale_fld, None)
+            continue
 
         # Merge prior confirmed specs without letting inferred overwrite explicit
         if state and state.confirmed_specs and not guarded.topic_switch:
@@ -1587,7 +1678,9 @@ class CoreEngine:
         raw_groups: List[Tuple[RequestedItemSpec, List[CandidateItem]]] = []
         all_skus: List[str] = []
         for sp in specs:
-            cands = self.matcher.search(sp, top_k=15)
+            req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
+            fetch_k = 30 if (sp.ced_mm is None and req_depth is not None and float(req_depth) >= 12.0) else 15
+            cands = self.matcher.search(sp, top_k=fetch_k)
             raw_groups.append((sp, cands))
             all_skus.extend(c.item_code for c in cands)
 
@@ -1629,6 +1722,35 @@ class CoreEngine:
             same_app_in_stock = [
                 c for c in in_stock_cands if _is_specialty_allowed(sp, c.family_code)
             ]
+
+            # Min-CEL filtering for cutting depth: when board_thickness_mm or cel_mm is requested
+            # and in-stock candidates exist with cel_mm >= requested_depth, filter out shorter CELs
+            # (which physically collide before reaching depth, especially when shank_d_mm > ced_mm).
+            req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
+            if req_depth is not None and float(req_depth) > 0:
+                sufficient_cel = [
+                    c
+                    for c in same_app_in_stock
+                    if c.cel_mm is not None and float(c.cel_mm) >= float(req_depth) - 0.05
+                ]
+                if sufficient_cel:
+                    same_app_in_stock = sufficient_cel
+
+            # Deep-cut rigidity ordering: when ced_mm is unspecified and depth >= 15 mm,
+            # rank larger, stiffer diameters first (e.g., 8 mm before 6 mm before 5 mm).
+            if (
+                sp.ced_mm is None
+                and req_depth is not None
+                and float(req_depth) >= 15.0
+                and sp.sort_preference is None
+            ):
+                same_app_in_stock.sort(
+                    key=lambda c: (
+                        -(float(c.ced_mm) if c.ced_mm is not None else 0.0),
+                        -c.score,
+                        float(c.cel_mm) if c.cel_mm is not None else 999.0,
+                    )
+                )
 
             req_qty = sp.quantity
             best_avail = max((c.live.unreserved_stock for c in same_app_in_stock if c.live), default=0.0)
@@ -1989,13 +2111,21 @@ class CoreEngine:
     ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
         """Deterministic Stage-2 Dialog Decision Engine (Zero LLM)."""
         secondary_answers = _resolve_secondary_answers(guarded_out.secondary_intents)
+        switched_family_or_op = bool(
+            guarded_out.items
+            and state.confirmed_specs
+            and _is_incompatible_family_or_op_switch(guarded_out.items[0], state.confirmed_specs)
+        )
         already_confirmed = (
-            state.confirmed_specs.model_dump(exclude_none=True)
-            if state.confirmed_specs
-            else {}
+            {}
+            if switched_family_or_op
+            else (state.confirmed_specs.model_dump(exclude_none=True) if state.confirmed_specs else {})
         )
         if guarded_out.items:
-            _ground_spec_from_catalog(guarded_out.items[0], state.confirmed_specs)
+            _ground_spec_from_catalog(
+                guarded_out.items[0],
+                None if switched_family_or_op else state.confirmed_specs,
+            )
             for k, v in guarded_out.items[0].model_dump(exclude_none=True).items():
                 if k != "field_sources":
                     if k == "workpiece" and already_confirmed.get("workpiece") and guarded_out.items[0].field_sources.get("workpiece") != "explicit":
@@ -2129,6 +2259,14 @@ class CoreEngine:
                     "immediate_action_ar",
                     "وقف الماكينة فوراً للأمان قبل أي فحص أو تشغيل تاني.",
                 )
+                # Post-safety context reset so a new inquiry after a safety stop starts fresh
+                state.confirmed_specs = None
+                state.pending_question_fields = []
+                state.pending_spec_field = None
+                state.last_asked_missing_sig = None
+                state.displayed_products = []
+                state.last_resolved_product = None
+                state.last_confirmed_qty = None
                 state.troubleshooting_turns += 1
                 return (
                     DialogDecision(
@@ -2433,6 +2571,37 @@ class CoreEngine:
                     0.0,
                 )
 
+        # 10b. PROFILE / broad "نقش وتزيين" intake-before-pricing gate:
+        # PROFILE SKUs have no shape descriptions in catalog_clean.json, so NEVER dump arbitrary
+        # prices unless customer gave exact_sku or explicit dimensions (ced_mm / shank_d_mm / cel_mm).
+        if len(guarded_out.items) == 1:
+            it0 = guarded_out.items[0]
+            if (
+                str(it0.family_code or "").upper() == "PROFILE"
+                and not it0.exact_sku
+                and not any(
+                    it0.field_sources.get(f) == "explicit" and getattr(it0, f, None) is not None
+                    for f in ("ced_mm", "shank_d_mm", "cel_mm")
+                )
+            ):
+                prof_missing = ["workpiece", "shank_d_mm", "board_thickness_mm"]
+                state.pending_question_fields = prof_missing
+                state.pending_spec_field = None
+                prof_guidance = _select_approved_guidance(message, guarded_out, state)
+                return (
+                    DialogDecision(
+                        action="ask_missing_specs",
+                        dialog_rule_fired="bundle_missing_specs_one_message",
+                        missing_fields=prof_missing,
+                        already_confirmed_specs=already_confirmed,
+                        approved_guidance=prof_guidance,
+                        secondary_answers_ar=secondary_answers,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+
         # 11. Product Search + Live ERPNext Enrichment
         if not guarded_out.items:
             state.pending_question_fields = ["workpiece", "ced_mm", "shank_d_mm"]
@@ -2692,8 +2861,14 @@ class CoreEngine:
             # Deterministically bind bare-number reply to pending_spec_field (e.g., "35" -> board_thickness_mm)
             _bind_pending_spec_number(message, guarded_out, cur_state)
             # Ground tool_material from catalog_clean.json when exact_sku is known; preserve confirmed workpiece
+            # ONLY when the current turn has NOT switched to an incompatible family/operation.
             for it in guarded_out.items:
-                _ground_spec_from_catalog(it, cur_state.confirmed_specs)
+                prior_for_ground = (
+                    None
+                    if (cur_state.confirmed_specs and _is_incompatible_family_or_op_switch(it, cur_state.confirmed_specs))
+                    else cur_state.confirmed_specs
+                )
+                _ground_spec_from_catalog(it, prior_for_ground)
         else:
             guarded_out, stripped, normalized = reader_out, [], []
 
