@@ -384,6 +384,69 @@ def _extract_allowed_numbers(
     return allowed, joined_norm
 
 
+def _select_once_per_session_fact(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> Optional[str]:
+    """
+    Allow at most 1 short 1-sentence fact per turn, shown at most ONCE per session,
+    ONLY when explicitly triggered by customer question or depth >= 12 mm.
+    Never fires a deep-cut warning before depth is mentioned; never repeats the same fact.
+    """
+    norm = normalize_digits(message or "").lower()
+    already = set(state.shown_facts)
+
+    # 1. Deep-cut step-down warning ONLY when depth >= 12 mm is actually known
+    known_depth: Optional[float] = None
+    for it in guarded_out.items:
+        d = it.board_thickness_mm if it.board_thickness_mm is not None else it.cel_mm
+        if d is not None:
+            known_depth = float(d)
+            break
+    if known_depth is None and state.confirmed_specs:
+        d = state.confirmed_specs.board_thickness_mm if state.confirmed_specs.board_thickness_mm is not None else state.confirmed_specs.cel_mm
+        if d is not None:
+            known_depth = float(d)
+
+    candidates: List[Tuple[str, str]] = []
+    if known_depth is not None and known_depth >= 12.0:
+        candidates.append(
+            (
+                "deep_cut_stepdown",
+                "في الأعماق من 12 مم فأكثر انزل على مراحل خفيفة (1–3 مم في المشوار) عشان البنطة ما تسخنش ولا تتكسر.",
+            )
+        )
+    if any(w in norm for w in ("ميحرقش", "ما يحرقش", "مايحرقش", "ميتحرقش", "سيحان", "بتسيح", "بيسيح", "من غير حرق")):
+        candidates.append(
+            (
+                "plastic_1f_tip",
+                "للبلاستيك الناشف والأكريليك الأنسب بنطة سن واحد مع سرعة دوران أقل ومشي منتظم عشان تمنع السيحان.",
+            )
+        )
+    if any(w in norm for w in ("كولت", "0.008", "er16", "er20", "er25", "er32")):
+        candidates.append(
+            (
+                "collet_metric_inch",
+                "مقاس الكولت لازم يطابق الكعب بالظبط (المتري مش بديل للبوصة) ومع الكربيد يفضل كولت دقة 0.008 مم.",
+            )
+        )
+    active_fams = {str(it.family_code or "").upper() for it in guarded_out.items if it.family_code}
+    if active_fams & {"PROFILE", "BB"}:
+        candidates.append(
+            (
+                "profile_no_ext",
+                "للحلايا ابعتلنا صورة الشكل المطلوب مع سمك اللوح ومقاس الكولت (وممنوع تركيب الحلايا العريضة على تطويلة سبندل).",
+            )
+        )
+
+    for fact_id, fact_text in candidates:
+        if fact_id not in already:
+            state.shown_facts.append(fact_id)
+            return fact_text
+    return None
+
+
 def _is_incompatible_family_or_op_switch(
     item: RequestedItemSpec,
     prior: Optional[RequestedItemSpec],
@@ -2384,6 +2447,7 @@ class CoreEngine:
                         dialog_rule_fired="bundle_missing_specs_one_message",
                         missing_fields=missing,
                         already_confirmed_specs=already_confirmed,
+                        short_fact_ar=_select_once_per_session_fact(message, guarded_out, state),
                         secondary_answers_ar=secondary_answers,
                     ),
                     [],
@@ -2581,6 +2645,7 @@ class CoreEngine:
                 verified_skus=v_skus,
                 recommended_stocks=r_stocks,
                 images_to_attach=images_to_attach,
+                short_fact_ar=_select_once_per_session_fact(message, guarded_out, state),
                 secondary_answers_ar=secondary_answers,
                 requested_qty=guarded_out.quantity,
             ),

@@ -271,6 +271,7 @@ class SessionState(BaseModel):
     pending_spec_field: Optional[str] = None
     last_asked_missing_sig: Optional[str] = None
     troubleshooting_turns: int = 0
+    shown_facts: List[str] = Field(default_factory=list)
     displayed_products: List[DisplayedProduct] = Field(default_factory=list)
     last_resolved_product: Optional[DisplayedProduct] = None
     last_confirmed_qty: Optional[int] = None
@@ -401,6 +402,7 @@ class DialogDecision(BaseModel):
     company_fact_snippet: Optional[Dict[str, Any]] = None
     troubleshooting_snippet: Optional[Dict[str, Any]] = None
     followup_context: Optional[Dict[str, Any]] = None
+    short_fact_ar: Optional[str] = None
     safety_stop_required: bool = False
     refusal_flags: List[str] = Field(default_factory=list)
     secondary_answers_ar: List[str] = Field(default_factory=list)

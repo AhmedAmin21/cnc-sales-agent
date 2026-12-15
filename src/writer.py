@@ -81,6 +81,55 @@ Write a short, natural, human Egyptian Arabic WhatsApp reply grounded STRICTLY i
 Return ONLY raw JSON: {{"bubbles": ["..."]}}"""
 
 
+def split_bubbles_deterministic(bubbles: List[str]) -> List[str]:
+    """
+    Precedence #6: Deterministic post-Writer Python bubble splitter for WhatsApp readability.
+    - If a single bubble exceeds 3 lines or ~260 chars AND contains a list/info + closing question,
+      split cleanly into 2 concise bubbles (list/info in Bubble 1, closing question in Bubble 2).
+    - Guarantees zero empty bubbles and zero broken price/SKU tokens across splits.
+    """
+    cleaned = [b.strip() for b in bubbles if b and b.strip()]
+    if len(cleaned) != 1:
+        return cleaned[:2]
+
+    text = cleaned[0]
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(text) <= 260 and len(lines) <= 3:
+        return [text]
+
+    orig_prices = PRICE_MENTION_RE.findall(text)
+    orig_skus = INTERNAL_SKU_RE.findall(text)
+
+    def _valid_split(part1: str, part2: str) -> bool:
+        p1, p2 = part1.strip(), part2.strip()
+        if not p1 or not p2:
+            return False
+        combined = p1 + "\n" + p2
+        return (
+            PRICE_MENTION_RE.findall(combined) == orig_prices
+            and INTERNAL_SKU_RE.findall(combined) == orig_skus
+        )
+
+    # Strategy 1: Last line is a closing question (ends with ؟ or ?)
+    if len(lines) >= 2 and lines[-1].endswith(("؟", "?")):
+        p1 = "\n".join(lines[:-1]).strip()
+        p2 = lines[-1].strip()
+        if _valid_split(p1, p2):
+            return [p1, p2]
+
+    # Strategy 2: Inline closing question after a sentence boundary (. / ؛ / !)
+    if text.endswith(("؟", "?")):
+        m = re.search(r"([.؛!])\s+([^.؛!\n]+[؟?])\s*$", text)
+        if m:
+            split_idx = m.start(2)
+            p1 = text[:split_idx].strip()
+            p2 = text[split_idx:].strip()
+            if _valid_split(p1, p2):
+                return [p1, p2]
+
+    return [text]
+
+
 def scoped_guard_check(
     bubbles: List[str],
     *,
@@ -326,8 +375,9 @@ class EgyptianWriter:
         ms = (time.perf_counter() - t0) * 1000.0
 
         if ok:
+            final_bubbles = split_bubbles_deterministic(raw_bubbles)
             return (
-                WriterOutput(bubbles=raw_bubbles, images=decision.images_to_attach),
+                WriterOutput(bubbles=final_bubbles, images=decision.images_to_attach),
                 raw_dict,
                 "passed",
                 [],
