@@ -738,10 +738,8 @@ class SoftCatalogMatcher:
                 if diff < 0.05:
                     score += 35.0
                     reasons.append(f"shank={shank}")
-                elif {round(float(shank), 1), round(float(spec.shank_d_mm), 1)} == {12.0, 12.7}:
-                    score += 20.0
-                    reasons.append(f"shank_inch_equiv={shank}")
                 else:
+                    # Strict metric vs inch separation: NEVER silently score 3==3.175, 6==6.35, or 12==12.7 as equal!
                     score -= 25.0
             else:
                 score -= 10.0
@@ -1439,7 +1437,20 @@ class CoreEngine:
                 c for c in in_stock_cands if _is_specialty_allowed(sp, c.family_code)
             ]
 
-            # Precedence #4a: Min-CEL depth coverage filter (filter out shorter CELs when sufficient CEL exists)
+            # Precedence #4a: Strict metric/inch shank separation (3 != 3.175, 6 != 6.35, 12 != 12.7)
+            if (
+                sp.shank_d_mm is not None
+                and sp.field_sources.get("shank_d_mm", "explicit") == "explicit"
+            ):
+                exact_shank_cands = [
+                    c
+                    for c in same_app_in_stock
+                    if c.shank_d_mm is not None and abs(float(c.shank_d_mm) - float(sp.shank_d_mm)) < 0.05
+                ]
+                if exact_shank_cands:
+                    same_app_in_stock = exact_shank_cands
+
+            # Precedence #4b: Min-CEL depth coverage filter (filter out shorter CELs when sufficient CEL exists)
             req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
             if req_depth is not None and float(req_depth) > 0:
                 sufficient_cel = [
@@ -2488,21 +2499,35 @@ class CoreEngine:
                 and g.requested.field_sources.get("shank_d_mm", "explicit") == "explicit"
             ):
                 req_sh = float(g.requested.shank_d_mm)
+                # Strict metric vs inch separation: NEVER treat 3==3.175, 6==6.35, or 12==12.7 as equal!
                 has_exact_sh = any(
-                    c.shank_d_mm is not None
-                    and (
-                        abs(float(c.shank_d_mm) - req_sh) < 0.05
-                        or (round(req_sh, 1) in (12.0, 12.7) and round(float(c.shank_d_mm), 1) in (12.0, 12.7))
-                    )
+                    c.shank_d_mm is not None and abs(float(c.shank_d_mm) - req_sh) < 0.05
                     for c in g.candidates
                 )
                 if not has_exact_sh:
+                    metric_inch_pairs = {3.0: 3.175, 3.175: 3.0, 6.0: 6.35, 6.35: 6.0, 12.0: 12.7, 12.7: 12.0}
+                    paired_sh = metric_inch_pairs.get(round(req_sh, 3))
+                    has_paired = bool(
+                        paired_sh is not None
+                        and any(
+                            c.shank_d_mm is not None and abs(float(c.shank_d_mm) - paired_sh) < 0.05
+                            for c in g.candidates
+                        )
+                    )
+                    if has_paired and paired_sh is not None:
+                        msg_ar = (
+                            f"كعب {_fmt_num(req_sh)} مم غير متاح حالياً، والمتاح كعب {_fmt_num(paired_sh)} مم فقط "
+                            f"(تنبيه: المتري والبوصة غير متوافقين {_fmt_num(req_sh)} ≠ {_fmt_num(paired_sh)} ولازم كولت مطابق)."
+                        )
+                    else:
+                        msg_ar = f"كعب {_fmt_num(req_sh)} مم غير متاح حالياً، وأقرب الكعوب المتاحة:"
                     exact_spec_unavailable.append(
                         {
                             "field": "shank_d_mm",
                             "requested_value": req_sh,
                             "family_code": g.requested.family_code,
-                            "message_ar": f"كعب {_fmt_num(req_sh)} مم غير متاح حالياً، وأقرب الكعوب المتاحة:",
+                            "metric_inch_mismatch": has_paired,
+                            "message_ar": msg_ar,
                         }
                     )
             if g.stock_shortfall:
@@ -2535,6 +2560,15 @@ class CoreEngine:
                         ImageAttachment(sku=p.sku, label_ar=p.family_name_ar, url=p.image_url)
                     )
 
+        # Precedence #4c: Roughing-only (REM) limitation note when customer asked for cutting + finishing
+        norm_msg_fin = normalize_digits(message or "").lower()
+        asked_finishing = any(w in norm_msg_fin for w in ("تنعيم", "تشطيب", "تقطيع وتنعيم", "فنش", "ناعم"))
+        shown_fams = {gl.family_code.upper() for gl in grouped_lines if gl.family_code}
+        if asked_finishing and "REM" in shown_fams and not (shown_fams & {"EM", "FEM", "SEM"}):
+            secondary_answers = list(secondary_answers) + [
+                "ملحوظة: بنطة التكسير المشرشرة (REM) مخصصة للتخشين والتكسير السريع وبتترك حافة خشنة، فبتحتاج تشطيب خفيف بعدها عشان التنعيم."
+            ]
+
         return (
             DialogDecision(
                 action="show_products",
@@ -2547,6 +2581,7 @@ class CoreEngine:
                 verified_skus=v_skus,
                 recommended_stocks=r_stocks,
                 images_to_attach=images_to_attach,
+                secondary_answers_ar=secondary_answers,
                 requested_qty=guarded_out.quantity,
             ),
             groups,
