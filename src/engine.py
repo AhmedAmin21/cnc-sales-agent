@@ -384,6 +384,36 @@ def _extract_allowed_numbers(
     return allowed, joined_norm
 
 
+def _is_incompatible_family_or_op_switch(
+    item: RequestedItemSpec,
+    prior: Optional[RequestedItemSpec],
+) -> bool:
+    """True when current turn explicitly switches to an incompatible family_code or operation."""
+    if prior is None:
+        return False
+    prev_fam = (prior.family_code or "").upper()
+    new_fam = (item.family_code or "").upper()
+    if prev_fam and new_fam and new_fam != prev_fam:
+        compat = FAMILY_COMPATIBILITY.get(prev_fam, {prev_fam})
+        if new_fam not in compat:
+            return True
+    prev_op = (prior.operation or "").lower()
+    new_op = (item.operation or "").lower()
+    if prev_op and new_op and new_op != prev_op:
+        compat_ops = {
+            "cutting": {"cutting", "roughing"},
+            "roughing": {"roughing", "cutting", "carving_3d"},
+            "carving_3d": {"carving_3d", "roughing", "v_carving"},
+            "v_carving": {"v_carving", "carving_3d"},
+            "profiling": {"profiling"},
+            "drilling": {"drilling"},
+            "collet_accessory": {"collet_accessory"},
+        }
+        if new_op not in compat_ops.get(prev_op, {prev_op}):
+            return True
+    return False
+
+
 def apply_number_and_unit_guard(
     reader_out: ReaderOutput,
     customer_messages: Sequence[str],
@@ -461,6 +491,26 @@ def apply_number_and_unit_guard(
 
         if item.quantity is None and guarded.quantity is not None and len(guarded.items) == 1:
             item.set_with_provenance("quantity", guarded.quantity, "explicit")
+
+        # Precedence #2: Incompatible family/operation context isolation (strip inherited non-explicit slots)
+        if state and state.confirmed_specs and _is_incompatible_family_or_op_switch(item, state.confirmed_specs):
+            for stale_fld in (
+                "ced_mm",
+                "shank_d_mm",
+                "cel_mm",
+                "oal_mm",
+                "board_thickness_mm",
+                "workpiece",
+                "tool_material",
+                "flutes",
+                "milling_direction",
+                "brand_or_alloy",
+                "exact_sku",
+            ):
+                if getattr(item, stale_fld, None) is not None and item.field_sources.get(stale_fld) != "explicit":
+                    setattr(item, stale_fld, None)
+                    item.field_sources.pop(stale_fld, None)
+            continue
 
         # Merge prior confirmed specs without letting inferred overwrite explicit
         if state and state.confirmed_specs and not guarded.topic_switch:
@@ -1746,13 +1796,21 @@ class CoreEngine:
     ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
         """Deterministic Stage-2 Dialog Decision Engine (Zero LLM)."""
         secondary_answers = _resolve_secondary_answers(guarded_out.secondary_intents)
+        switched_family_or_op = bool(
+            guarded_out.items
+            and state.confirmed_specs
+            and _is_incompatible_family_or_op_switch(guarded_out.items[0], state.confirmed_specs)
+        )
         already_confirmed = (
-            state.confirmed_specs.model_dump(exclude_none=True)
-            if state.confirmed_specs
-            else {}
+            {}
+            if switched_family_or_op
+            else (state.confirmed_specs.model_dump(exclude_none=True) if state.confirmed_specs else {})
         )
         if guarded_out.items:
-            _ground_spec_from_catalog(guarded_out.items[0], state.confirmed_specs)
+            _ground_spec_from_catalog(
+                guarded_out.items[0],
+                None if switched_family_or_op else state.confirmed_specs,
+            )
             for k, v in guarded_out.items[0].model_dump(exclude_none=True).items():
                 if k != "field_sources":
                     if k == "workpiece" and already_confirmed.get("workpiece") and guarded_out.items[0].field_sources.get("workpiece") != "explicit":
@@ -1883,6 +1941,14 @@ class CoreEngine:
                     "immediate_action_ar",
                     "وقف الماكينة فوراً للأمان قبل أي فحص أو تشغيل تاني.",
                 )
+                # Precedence #1: Reset stale product-search state on safety stop
+                state.confirmed_specs = None
+                state.displayed_products = []
+                state.pending_question_fields = []
+                state.pending_spec_field = None
+                state.last_asked_missing_sig = None
+                state.last_resolved_product = None
+                state.last_confirmed_qty = None
                 state.troubleshooting_turns += 1
                 return (
                     DialogDecision(
@@ -2414,8 +2480,14 @@ class CoreEngine:
             # Deterministically bind bare-number reply to pending_spec_field (e.g., "35" -> board_thickness_mm)
             _bind_pending_spec_number(message, guarded_out, cur_state)
             # Ground tool_material from catalog_clean.json when exact_sku is known; preserve confirmed workpiece
+            # ONLY when the current turn has NOT switched to an incompatible family/operation.
             for it in guarded_out.items:
-                _ground_spec_from_catalog(it, cur_state.confirmed_specs)
+                prior_for_ground = (
+                    None
+                    if (cur_state.confirmed_specs and _is_incompatible_family_or_op_switch(it, cur_state.confirmed_specs))
+                    else cur_state.confirmed_specs
+                )
+                _ground_spec_from_catalog(it, prior_for_ground)
         else:
             guarded_out, stripped, normalized = reader_out, [], []
 
