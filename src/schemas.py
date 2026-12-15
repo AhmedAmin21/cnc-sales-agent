@@ -155,6 +155,7 @@ class RequestedItemSpec(BaseModel):
     milling_direction: Optional[str] = None
     angle_deg: Optional[float] = None
     brand_or_alloy: Optional[str] = None
+    er_series: Optional[str] = None
     board_thickness_mm: Optional[float] = None
     quantity: Optional[int] = None
     double_ended_requested: bool = False
@@ -318,6 +319,8 @@ class CandidateItem(BaseModel):
     milling_direction: Optional[str] = None
     alloy_brand: Optional[str] = None
     taper_angle_deg: Optional[float] = None
+    er_series: Optional[str] = None
+    precision_or_nut: Optional[Any] = None
     price_tier: Optional[str] = None
     is_double_ended: bool = False
     score: float = 0.0
@@ -369,6 +372,7 @@ class GroupedVariantLine(BaseModel):
     group_label_ar: str
     family_code: str
     material_code: str
+    er_series: Optional[str] = None
     ced_mm: Optional[float] = None
     shank_d_mm: Optional[float] = None
     flutes: Optional[int] = None
