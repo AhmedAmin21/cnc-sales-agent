@@ -311,6 +311,242 @@ def load_troubleshooting() -> Dict[str, Any]:
         return yaml.safe_load(f) or {}
 
 
+@lru_cache(maxsize=1)
+def load_approved_snippets() -> Dict[str, Dict[str, Any]]:
+    path = DATA_DIR / "approved_snippets.yaml"
+    if not path.exists():
+        return {}
+    with path.open("r", encoding="utf-8") as f:
+        data = yaml.safe_load(f) or {}
+    return dict(data.get("snippets") or {})
+
+
+@lru_cache(maxsize=1)
+def load_approved_company_phones() -> Set[str]:
+    """Single source of truth for normalized approved company phones from data/company_facts.yaml."""
+    raw_phones = ((load_company_facts().get("company") or {}).get("approved_phones")) or []
+    phones: Set[str] = set()
+    for p in raw_phones:
+        digits = re.sub(r"\D", "", str(p or ""))
+        if digits.startswith("20"):
+            digits = "0" + digits[2:]
+        elif len(digits) == 10 and not digits.startswith("0"):
+            digits = "0" + digits
+        if digits:
+            phones.add(digits)
+    return phones
+
+
+def _format_shipping_summary_ar(*, for_secondary: bool = False) -> str:
+    """Single source of truth: build shipping summary from data/company_facts.yaml."""
+    shipping = load_company_facts().get("shipping") or {}
+    methods = shipping.get("methods") or []
+    parts: List[str] = []
+    for m in methods[:2]:
+        name = str(m.get("name_ar") or "").strip()
+        speed = str(m.get("speed_ar") or "").strip()
+        if name and speed:
+            parts.append(f"{name}: {speed}")
+    cost_policy = str(shipping.get("cost_policy_ar") or "").split("—")[0].strip()
+    if for_secondary:
+        body = " — ".join(parts) if parts else "الموقف في نفس اليوم أو شركة الشحن خلال يوم ليومين."
+        return f"وبالنسبة للشحن: {body} {cost_policy}"
+    prefix = "بنشحن لكل المحافظات — " if shipping.get("available_all_governorates", True) else ""
+    body = " ".join(parts) if parts else "الموقف أسرع وبيوصل في نفس اليوم، وشركة الشحن يوم ليومين."
+    return f"{prefix}{body} {cost_policy} تحب نكمل على طلبك؟"
+
+
+SNIPPET_TRIGGERS: Dict[str, Tuple[str, ...]] = {
+    "durability_comparison": (
+        "يعيش أطول",
+        "يعيش اطول",
+        "تعيش أطول",
+        "تعيش اطول",
+        "أطول عمر",
+        "اطول عمر",
+        "عمرها أطول",
+        "عمرها اطول",
+        "عمر اطول",
+        "عمر أطول",
+        "كربيد ولا صلب",
+        "صلب ولا كربيد",
+        "الفرق بين الكربيد والصلب",
+        "فرق الكربيد والصلب",
+        "الفرق بين الكربيد و الصلب",
+        "مين يعيش",
+        "تستحمل أكتر",
+        "تستحمل اكتر",
+    ),
+    "plastic_acrylic_melting": (
+        "سيحان",
+        "بتسيح",
+        "بيسيح",
+        "تسييح",
+        "ميحرقش",
+        "ما يحرقش",
+        "مايحرقش",
+        "ميتحرقش",
+        "من غير حرق",
+        "بلاستيك ناشف",
+        "تلزق في البنطة",
+    ),
+    "profile_bits_handoff": (
+        "حلية",
+        "حليه",
+        "حلايا",
+        "ضهر حية",
+        "ضهر حيه",
+        "ظهر حية",
+        "ظهر حيه",
+    ),
+    "collet_rules": (
+        "كولت",
+        "صامولة",
+        "صاموله",
+        "0.008",
+        "تطويلة",
+        "تطويله",
+        "er16",
+        "er20",
+        "er25",
+        "er32",
+    ),
+    "price_objections_hesitation": (
+        "سعركم غالي",
+        "سعرها غالي",
+        "سعره غالي",
+        "غالي",
+        "غالية",
+        "غاليه",
+        "في أرخص",
+        "في ارخص",
+        "أرخص",
+        "ارخص",
+        "هجرب واحدة",
+        "هجرب واحده",
+        "هجرب حتة",
+        "هجرب حته",
+        "هفكر",
+        "هفكّر",
+        "أفكر",
+        "افكر",
+    ),
+    "roughing_finishing_and_spiral": (
+        "تخشين",
+        "أخشن",
+        "اخشن",
+        "تخشن",
+        "تنعيم",
+        "أنعم",
+        "انعم",
+        "تكسير",
+        "3d عميق",
+        "ثري دي عميق",
+        "tbn",
+        "rem",
+        "rbn",
+        "اتجاه",
+        "تقشير",
+        "تنسيل",
+        "وش فوق",
+        "وش تحت",
+        "وشين",
+        "طرد لفوق",
+        "طرد لتحت",
+        "اب اند داون",
+        "أب أند داون",
+        "ضغطي",
+    ),
+}
+
+
+def _has_technical_or_objection_question(message: str) -> bool:
+    """True when the customer asks a durability comparison or price/hesitation objection."""
+    norm = normalize_digits(message or "").lower()
+    for key in ("durability_comparison", "price_objections_hesitation"):
+        if any(t in norm for t in SNIPPET_TRIGGERS[key]):
+            return True
+    return False
+
+
+def _select_approved_guidance(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+    groups: Optional[Sequence[ItemMatchGroup]] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    Dynamically select ONLY matching approved guidance snippets (max 2 per turn).
+    Returns None on unrelated turns so normal turns incur 0 extra tokens.
+    """
+    snippets = load_approved_snippets()
+    if not snippets:
+        return None
+
+    norm = normalize_digits(message or "").lower()
+    selected_keys: List[str] = []
+
+    def _add(k: str) -> None:
+        if k in snippets and k not in selected_keys and len(selected_keys) < 2:
+            selected_keys.append(k)
+
+    # 1. Explicit message triggers (highest priority)
+    for key in (
+        "durability_comparison",
+        "price_objections_hesitation",
+        "plastic_acrylic_melting",
+        "profile_bits_handoff",
+        "collet_rules",
+        "roughing_finishing_and_spiral",
+    ):
+        if any(t in norm for t in SNIPPET_TRIGGERS[key]):
+            _add(key)
+
+    # 2. Family-based triggers (PROFILE/BB, COLLET/NUT/EXT_HOLDER/SPANNER)
+    active_fams: Set[str] = set()
+    for it in guarded_out.items:
+        if it.family_code:
+            active_fams.add(it.family_code.upper())
+    if state.confirmed_specs and state.confirmed_specs.family_code:
+        active_fams.add(state.confirmed_specs.family_code.upper())
+    if groups:
+        for g in groups:
+            for c in g.candidates:
+                if c.family_code:
+                    active_fams.add(c.family_code.upper())
+
+    if active_fams & {"PROFILE", "BB"}:
+        _add("profile_bits_handoff")
+    if active_fams & {"COLLET", "NUT", "EXT_HOLDER", "SPANNER"}:
+        _add("collet_rules")
+
+    # 3. Two-option sales framing ONLY when matched in-stock results have BOTH economy & pro/carbide tiers
+    if groups and len(selected_keys) < 2:
+        has_economy = False
+        has_pro_or_carbide = False
+        for g in groups:
+            for c in g.candidates:
+                if not (c.live and c.live.in_stock):
+                    continue
+                if c.price_tier == "economy" or c.material_code == "HSS":
+                    has_economy = True
+                if c.price_tier in ("standard", "premium") and c.material_code == "C":
+                    has_pro_or_carbide = True
+        if has_economy and has_pro_or_carbide:
+            _add("two_option_sales_framing")
+
+    if not selected_keys:
+        return None
+    return [
+        {
+            "id": k,
+            "title_ar": snippets[k].get("title_ar", ""),
+            "points_ar": snippets[k].get("points_ar") or [],
+        }
+        for k in selected_keys
+    ]
+
+
 def normalize_digits(text: str) -> str:
     return text.translate(ARABIC_TO_LATIN_DIGITS)
 
@@ -803,7 +1039,11 @@ class SoftCatalogMatcher:
                     milling_direction=row.get("milling_direction"),
                     alloy_brand=row.get("alloy_brand"),
                     taper_angle_deg=row.get("taper_angle_deg"),
+                    er_series=row.get("er_series"),
+                    precision_or_nut=row.get("precision_or_nut"),
+                    step_length_mm=row.get("step_length_mm"),
                     price_tier=row.get("price_tier"),
+                    price_tier_ar=row.get("price_tier_ar"),
                     is_double_ended=is_de,
                     score=round(sc, 2),
                     match_reasons=reasons,
@@ -956,17 +1196,24 @@ def group_candidates(
                 verified_skus.append(c.item_code)
                 rec_stocks.append(avail)
 
-                variant_rows.append(
-                    {
-                        "position": pos,
-                        "sku": c.item_code,
-                        "cel_mm": c.cel_mm,
-                        "oal_mm": c.oal_mm,
-                        "price_egp": price,
-                        "available_qty": avail,
-                        "image_url": img_url,
-                    }
-                )
+                row_dict: Dict[str, Any] = {
+                    "position": pos,
+                    "sku": c.item_code,
+                    "cel_mm": c.cel_mm,
+                    "oal_mm": c.oal_mm,
+                    "price_egp": price,
+                    "available_qty": avail,
+                    "image_url": img_url,
+                }
+                if c.er_series:
+                    row_dict["er_series"] = c.er_series
+                if c.precision_or_nut is not None:
+                    row_dict["precision_or_nut"] = c.precision_or_nut
+                if c.step_length_mm is not None and c.family_code in ("PROFILE", "BB"):
+                    row_dict["step_length_mm"] = c.step_length_mm
+                if c.price_tier_ar:
+                    row_dict["price_tier_ar"] = c.price_tier_ar
+                variant_rows.append(row_dict)
                 displayed_list.append(
                     DisplayedProduct(
                         position=pos,
@@ -1190,9 +1437,7 @@ def _build_company_fast_path(
             action="fast_path_reply",
             dialog_rule_fired="company_shipping_fast_path",
             fast_path=True,
-            fast_path_bubbles=[
-                "بنشحن لكل المحافظات عن طريق الموقف (أسرع وبيوصل في نفس اليوم) أو شركة الشحن (يوم ليومين)، وتكلفة الشحن حسب الوزن وفريق المبيعات بيأكدها وقت تأكيد الأوردر. تحب نكمل على طلبك؟"
-            ],
+            fast_path_bubbles=[_format_shipping_summary_ar(for_secondary=False)],
             company_fact_snippet=shipping,
         )
 
@@ -1275,9 +1520,7 @@ def _resolve_secondary_answers(secondary_intents: Sequence[str]) -> List[str]:
         tag = str(raw or "").lower().strip()
         if tag in ("shipping_time", "shipping", "delivery_time", "delivery") and "shipping" not in seen:
             seen.add("shipping")
-            answers.append(
-                "وبالنسبة للتوصيل: الموقف أسرع وبيوصل في نفس اليوم، وشركة الشحن خلال يوم ليومين (وتكلفة الشحن وميعاد الخروج بيأكدهم فريق المبيعات وقت تأكيد الأوردر)."
-            )
+            answers.append(_format_shipping_summary_ar(for_secondary=True))
         elif tag in ("location", "address", "hours") and "location" not in seen:
             seen.add("location")
             c = facts.get("company") or {}
@@ -1864,9 +2107,12 @@ class CoreEngine:
             return dec, [], None, 0.0
 
         # 4. Company info & commercial guards (Fast-Path)
+        # Do NOT swallow durability comparisons or price/hesitation objections when no payment probe is present!
+        has_tech_or_obj = _has_technical_or_objection_question(message)
+        base_guidance = _select_approved_guidance(message, guarded_out, state)
         if (
-            guarded_out.intent == "company_info"
-            or guarded_out.discount_requested
+            (guarded_out.intent == "company_info" and not (has_tech_or_obj and not guarded_out.company_topic and not guarded_out.payment_number_requested))
+            or (guarded_out.discount_requested and not has_tech_or_obj)
             or (guarded_out.payment_number_requested and state.commercial_stage != "payment")
         ):
             fp = _build_company_fast_path(guarded_out, state.commercial_stage)
@@ -1925,7 +2171,33 @@ class CoreEngine:
                     action="troubleshooting_reply",
                     dialog_rule_fired=f"troubleshooting_{mode.get('id', 'general')}",
                     troubleshooting_snippet=mode,
+                    approved_guidance=base_guidance,
                     already_confirmed_specs=already_confirmed,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        # 5b. Clear durability comparison or price/hesitation objection (never swallowed by chitchat/rigid Fast-Path!)
+        if has_tech_or_obj and base_guidance and guarded_out.intent in (
+            "chitchat",
+            "product_followup",
+            "company_info",
+            "out_of_catalog",
+        ):
+            v_prices = [p.price_egp for p in state.displayed_products if p.price_egp is not None]
+            v_skus = [p.sku for p in state.displayed_products]
+            return (
+                DialogDecision(
+                    action="technical_or_objection_reply",
+                    dialog_rule_fired="approved_guidance_writer_reply",
+                    resolved_products=list(state.displayed_products[:4]),
+                    already_confirmed_specs=already_confirmed,
+                    approved_guidance=base_guidance,
+                    verified_prices=v_prices,
+                    verified_skus=v_skus,
+                    secondary_answers_ar=secondary_answers,
                 ),
                 [],
                 None,
@@ -1951,6 +2223,7 @@ class CoreEngine:
                         dialog_rule_fired="confused_beginner_clarify",
                         missing_fields=missing_c,
                         already_confirmed_specs=already_confirmed,
+                        approved_guidance=base_guidance,
                     ),
                     [],
                     None,
@@ -2152,6 +2425,7 @@ class CoreEngine:
                         dialog_rule_fired="bundle_missing_specs_one_message",
                         missing_fields=missing,
                         already_confirmed_specs=already_confirmed,
+                        approved_guidance=base_guidance,
                         secondary_answers_ar=secondary_answers,
                     ),
                     [],
@@ -2292,6 +2566,8 @@ class CoreEngine:
                     }
                 )
 
+        matched_guidance = _select_approved_guidance(message, guarded_out, state, groups=groups)
+
         if not grouped_lines and oos_details:
             return (
                 DialogDecision(
@@ -2299,6 +2575,7 @@ class CoreEngine:
                     dialog_rule_fired="exact_out_of_stock_no_misleading_substitute",
                     out_of_stock_details=oos_details,
                     exact_spec_unavailable=exact_spec_unavailable,
+                    approved_guidance=matched_guidance,
                     requested_qty=guarded_out.quantity,
                 ),
                 groups,
@@ -2326,6 +2603,7 @@ class CoreEngine:
                 verified_skus=v_skus,
                 recommended_stocks=r_stocks,
                 images_to_attach=images_to_attach,
+                approved_guidance=matched_guidance,
                 requested_qty=guarded_out.quantity,
             ),
             groups,
