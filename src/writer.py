@@ -20,9 +20,10 @@ import json
 import re
 import time
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import requests
+import yaml
 
 from src.config import DATA_DIR, Settings, get_settings
 from src.reader import _strip_json_fences, parse_nous_usage
@@ -36,7 +37,6 @@ INTERNAL_SKU_RE = re.compile(
 JSON_LEAK_RE = re.compile(r'\{\s*"(?:bubbles|intent|items|images|sku|item_code)"\s*:')
 PRICE_MENTION_RE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:ج\.م|جنيه|جنية|EGP|egp)")
 WALLET_NUMBER_RE = re.compile(r"(?<!\d)(?:\+?20)?0?1[0125]\d{8}(?!\d)")
-APPROVED_COMPANY_PHONES = {"01283229286", "01005262794", "01114918780"}
 STOP_SAFETY_WORDS = ("وقف", "أوقف", "اوقف", "طفي", "اطفي", "إيقاف", "ايقاف", "الأمان", "الامان")
 DISCOUNT_PROMISE_RE = re.compile(
     r"(?:أكيد|تمام|موافق|حاضر).{0,25}(?:خصم\s*\d+|\d+\s*%)|(?:خصم\s*\d+\s*%\s*(?:متاح|موجود|موافق))"
@@ -45,11 +45,94 @@ DELIVERY_PROMISE_RE = re.compile(r"(?:هتوصلك|هيوصل)\s*(?:بكرة|غ�
 
 
 @lru_cache(maxsize=1)
-def load_golden_replies_excerpt() -> str:
+def load_approved_company_phones() -> Set[str]:
+    """Single source of truth: load normalized approved company phones from data/company_facts.yaml."""
+    path = DATA_DIR / "company_facts.yaml"
+    if not path.exists():
+        return set()
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw_phones = (data.get("company") or {}).get("approved_phones") or []
+    phones: Set[str] = set()
+    for p in raw_phones:
+        digits = re.sub(r"\D", "", str(p or ""))
+        if digits.startswith("20"):
+            digits = "0" + digits[2:]
+        elif len(digits) == 10 and not digits.startswith("0"):
+            digits = "0" + digits
+        if digits:
+            phones.add(digits)
+    return phones
+
+
+@lru_cache(maxsize=1)
+def _parse_golden_replies() -> Tuple[str, Dict[int, str]]:
+    """Parse data/golden_replies.md into (rules_header, {example_num: section_text})."""
     path = DATA_DIR / "golden_replies.md"
     if not path.exists():
-        return ""
-    return path.read_text(encoding="utf-8")[:3500]
+        return "", {}
+    text = path.read_text(encoding="utf-8")
+    parts = re.split(r"(?=^###\s+\d+\.)", text, flags=re.MULTILINE)
+    header = parts[0].strip()
+    examples: Dict[int, str] = {}
+    for sec in parts[1:]:
+        m = re.match(r"^###\s+(\d+)\.", sec.strip())
+        if m:
+            examples[int(m.group(1))] = sec.strip()
+    return header, examples
+
+
+def select_golden_replies(decision: Optional[DialogDecision] = None) -> str:
+    """
+    Intent-selected golden_replies.md builder (replaces the old [:3500] hard slice).
+    Keeps the formatting header + ONLY 2-3 examples matching the current decision/rule,
+    always selecting Example 10 for shipping and Example 11 for payment rules.
+    """
+    header, examples = _parse_golden_replies()
+    if not examples:
+        return header
+
+    chosen_ids: List[int] = []
+    if decision is None:
+        chosen_ids = [1, 2, 7]
+    else:
+        rule = (decision.dialog_rule_fired or "").lower()
+        action = (decision.action or "").lower()
+        sec_text = " ".join(decision.secondary_answers_ar or [])
+
+        if action == "ask_confused" or "confused" in rule:
+            chosen_ids = [6, 2]
+        elif action == "troubleshooting_reply" or "troubleshoot" in rule:
+            chosen_ids = [7, 8]
+        elif "shipping" in rule or "شحن" in sec_text or "الموقف" in sec_text:
+            chosen_ids = [10, 2]
+        elif "payment" in rule or "commercial_guard" in rule or "إنستا باي" in sec_text or "الدفع" in sec_text:
+            chosen_ids = [11, 10]
+        elif "resharpening" in rule:
+            chosen_ids = [9, 10]
+        elif action in ("ask_missing_specs", "ask_ambiguous_number"):
+            chosen_ids = [5, 2]
+        elif action == "out_of_stock_notice":
+            chosen_ids = [3, 4]
+        else:
+            # show_products / technical_or_objection_reply
+            chosen_ids = [1, 2, 5]
+
+        # Always include Example 10 if shipping is relevant, Example 11 if payment/commercial is relevant
+        if ("shipping" in rule or "شحن" in sec_text) and 10 not in chosen_ids:
+            chosen_ids.append(10)
+        if ("payment" in rule or "commercial" in rule or "quotation" in rule) and 11 not in chosen_ids:
+            chosen_ids.append(11)
+
+    selected_blocks = [examples[i] for i in chosen_ids[:3] if i in examples]
+    if not selected_blocks:
+        return header
+    return header + "\n\n" + "\n\n".join(selected_blocks)
+
+
+@lru_cache(maxsize=1)
+def load_golden_replies_excerpt() -> str:
+    """Backward-compatible helper returning the default concise selected golden replies."""
+    return select_golden_replies(None)
 
 
 WRITER_SYSTEM_PROMPT_TEMPLATE = """You are Stage 3 (Egyptian Arabic WhatsApp Writer) for CNC Leaders (الرواد).
@@ -124,6 +207,7 @@ def scoped_guard_check(
             rejections.append(f"fabricated_price:{val}")
 
     if commercial_stage != "payment":
+        approved_phones = load_approved_company_phones()
         compact = re.sub(r"[\s\-]", "", full_text)
         for m in WALLET_NUMBER_RE.finditer(compact):
             digits = re.sub(r"\D", "", m.group(0))
@@ -131,7 +215,7 @@ def scoped_guard_check(
                 digits = "0" + digits[2:]
             elif not digits.startswith("0") and len(digits) == 10:
                 digits = "0" + digits
-            if digits not in APPROVED_COMPANY_PHONES:
+            if digits not in approved_phones:
                 rejections.append("early_payment_number")
                 break
 
@@ -209,11 +293,21 @@ class EgyptianWriter:
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
-        self.system_prompt = WRITER_SYSTEM_PROMPT_TEMPLATE.format(
-            golden_replies=load_golden_replies_excerpt()
+        self.system_prompt = self.build_system_prompt(None)
+
+    def build_system_prompt(self, decision: Optional[DialogDecision] = None) -> str:
+        return WRITER_SYSTEM_PROMPT_TEMPLATE.format(
+            golden_replies=select_golden_replies(decision)
         )
 
-    def _call_provider(self, provider: str, payload_json: str) -> Tuple[str, LLMUsage]:
+    def _call_provider(
+        self,
+        provider: str,
+        payload_json: str,
+        *,
+        system_prompt: Optional[str] = None,
+    ) -> Tuple[str, LLMUsage]:
+        sys_prompt = system_prompt or self.system_prompt
         if provider == "nous":
             if not self.settings.nous_api_key:
                 raise RuntimeError("NOUS_API_KEY is not set")
@@ -225,7 +319,7 @@ class EgyptianWriter:
                 "reasoning_effort": "minimal",
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": self.system_prompt},
+                    {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": payload_json},
                 ],
             }
@@ -260,7 +354,7 @@ class EgyptianWriter:
                 "reasoning_effort": "low",
                 "response_format": {"type": "json_object"},
                 "messages": [
-                    {"role": "system", "content": self.system_prompt},
+                    {"role": "system", "content": sys_prompt},
                     {"role": "user", "content": payload_json},
                 ],
             },
@@ -271,7 +365,12 @@ class EgyptianWriter:
         content = str((data.get("choices") or [{}])[0].get("message", {}).get("content") or "")
         return content, parse_nous_usage(data)
 
-    def _call_llm(self, payload_json: str) -> Tuple[str, LLMUsage]:
+    def _call_llm(
+        self,
+        payload_json: str,
+        *,
+        system_prompt: Optional[str] = None,
+    ) -> Tuple[str, LLMUsage]:
         providers = [self.settings.llm_provider]
         fb = self.settings.llm_fallback_provider
         if fb and fb != "none" and fb not in providers:
@@ -279,7 +378,7 @@ class EgyptianWriter:
         last_exc: Optional[Exception] = None
         for prov in providers:
             try:
-                return self._call_provider(prov, payload_json)
+                return self._call_provider(prov, payload_json, system_prompt=system_prompt)
             except Exception as exc:
                 last_exc = exc
                 continue
@@ -303,9 +402,10 @@ class EgyptianWriter:
             "decision": decision.model_dump(exclude_none=True),
         }
         payload_json = json.dumps(writer_input, ensure_ascii=False)
+        turn_sys_prompt = self.build_system_prompt(decision)
 
         try:
-            raw_text, usage = self._call_llm(payload_json)
+            raw_text, usage = self._call_llm(payload_json, system_prompt=turn_sys_prompt)
             raw_dict = json.loads(_strip_json_fences(raw_text))
             raw_bubbles = [str(b).strip() for b in (raw_dict.get("bubbles") or []) if str(b).strip()]
         except Exception as exc:

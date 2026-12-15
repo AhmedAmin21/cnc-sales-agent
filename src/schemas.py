@@ -316,7 +316,11 @@ class CandidateItem(BaseModel):
     milling_direction: Optional[str] = None
     alloy_brand: Optional[str] = None
     taper_angle_deg: Optional[float] = None
+    er_series: Optional[str] = None
+    precision_or_nut: Optional[Any] = None
+    step_length_mm: Optional[float] = None
     price_tier: Optional[str] = None
+    price_tier_ar: Optional[str] = None
     is_double_ended: bool = False
     score: float = 0.0
     match_reasons: List[str] = Field(default_factory=list)
@@ -400,6 +404,7 @@ class DialogDecision(BaseModel):
     images_to_attach: List[ImageAttachment] = Field(default_factory=list)
     company_fact_snippet: Optional[Dict[str, Any]] = None
     troubleshooting_snippet: Optional[Dict[str, Any]] = None
+    approved_guidance: Optional[List[Dict[str, Any]]] = None
     safety_stop_required: bool = False
     refusal_flags: List[str] = Field(default_factory=list)
     secondary_answers_ar: List[str] = Field(default_factory=list)
