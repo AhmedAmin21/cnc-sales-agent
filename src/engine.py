@@ -146,12 +146,81 @@ SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
 STONE_WORKPIECES = {"marble_granite"}
 
+PRE_READER_SAFETY_TRIGGERS = (
+    "ولعت",
+    "بتولع",
+    "نار",
+    "حريق",
+    "اتحرقت",
+    "دخان",
+    "شرار",
+    "شرارة",
+    "شياط",
+    "كهربت",
+    "كهرباء بتضرب",
+    "شظايا",
+)
+
+SAFETY_PREVENTIVE_PHRASES = (
+    "ميحرقش",
+    "ما يحرقش",
+    "مايحرقش",
+    "عشان ميتحرقش",
+    "عشان ما يتحرقش",
+    "ميتحرقش",
+    "من غير حرق",
+    "بدون حرق",
+    "ميعملش دخان",
+    "من غير دخان",
+)
+
+BARE_NUMBER_REPLY_RE = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*(?:مم|ملي|مل|ملم|mm)?\s*$",
+    re.IGNORECASE,
+)
+
+BROWSE_ESCAPE_PHRASES = (
+    "شوف اللي عندك",
+    "شوف الي عندك",
+    "شوفلي اي",
+    "شوفلي أي",
+    "هاتلي الكعوب",
+    "ايه الكعوب",
+    "إيه الكعوب",
+    "عندك ايه",
+    "عندك إيه",
+    "عندك اقطار ايه",
+    "عندك أقطار إيه",
+    "عندك اقطار إيه",
+    "اي كعب",
+    "أي كعب",
+    "اللي عندك",
+)
+
+FRUSTRATION_ESCALATION_PHRASES = (
+    "حسبي الله",
+    "حسبي اللة",
+    "غش",
+    "غشاشين",
+    "نصب",
+    "خسرتني",
+    "خسرتوني",
+    "مفيش فايدة",
+    "مفيش فايده",
+)
+
 SAFETY_TRIGGER_KEYWORDS = (
+    "ولعت",
+    "بتولع",
     "شرار",
     "شرارة",
     "نار",
     "حريق",
+    "اتحرقت",
+    "دخان",
     "دخان كثيف",
+    "شياط",
+    "كهربت",
     "بتطير",
     "شظايا",
     "سخونة شديدة في الموتور",
@@ -219,6 +288,15 @@ FAMILY_SHORT_AR: Dict[str, str] = {
 def load_catalog() -> List[Dict[str, Any]]:
     with (DATA_DIR / "catalog_clean.json").open("r", encoding="utf-8") as f:
         return json.load(f)
+
+
+@lru_cache(maxsize=1)
+def load_catalog_by_sku() -> Dict[str, Dict[str, Any]]:
+    return {
+        str(it.get("item_code") or "").upper(): it
+        for it in load_catalog()
+        if it.get("item_code")
+    }
 
 
 @lru_cache(maxsize=1)
@@ -935,9 +1013,115 @@ def group_candidates(
     return grouped_lines, displayed_list, verified_prices, verified_skus, rec_stocks
 
 
+def _has_preventive_safety_phrasing(text: str) -> bool:
+    norm = normalize_digits(text or "").lower()
+    return any(p in norm for p in SAFETY_PREVENTIVE_PHRASES)
+
+
+def _is_pre_reader_safety_emergency(message: str) -> bool:
+    """Deterministic Pre-Reader safety check with false-positive protection for preventive phrasing."""
+    norm = normalize_digits(message or "").lower()
+    if not norm or _has_preventive_safety_phrasing(norm):
+        return False
+    return any(kw in norm for kw in PRE_READER_SAFETY_TRIGGERS)
+
+
 def _detect_safety_trigger(message: str, symptom: Optional[str]) -> bool:
-    combined = normalize_digits(f"{message} {symptom or ''}")
+    if _has_preventive_safety_phrasing(message):
+        return False
+    combined = normalize_digits(f"{message} {symptom or ''}").lower()
     return any(kw in combined for kw in SAFETY_TRIGGER_KEYWORDS)
+
+
+def _parse_bare_number_mm(message: str) -> Optional[float]:
+    """Parse a short bare-number reply like '35' or '35 مم'."""
+    norm = normalize_digits(message or "").strip()
+    m = BARE_NUMBER_REPLY_RE.match(norm)
+    if not m:
+        return None
+    try:
+        return float(m.group(1))
+    except ValueError:
+        return None
+
+
+def _ground_spec_from_catalog(
+    spec: RequestedItemSpec,
+    prior_confirmed: Optional[RequestedItemSpec] = None,
+) -> None:
+    """
+    Deterministically ground tool_material (and missing family_code) from catalog_clean.json
+    whenever exact_sku is known — and NEVER overwrite an already-confirmed workpiece.
+    """
+    sku = spec.exact_sku or (prior_confirmed.exact_sku if prior_confirmed else None)
+    if sku:
+        cat_item = load_catalog_by_sku().get(str(sku).strip().upper())
+        if cat_item:
+            mat = str(cat_item.get("material_code") or "").strip().upper()
+            if mat in ("C", "HSS", "CW", "TCT", "CM"):
+                spec.tool_material = mat  # type: ignore[assignment]
+                spec.field_sources["tool_material"] = "explicit"
+            if not spec.family_code and cat_item.get("family_code"):
+                spec.family_code = str(cat_item["family_code"])
+                spec.field_sources.setdefault("family_code", "explicit")
+            if not spec.exact_sku:
+                spec.exact_sku = str(cat_item["item_code"])
+                spec.field_sources.setdefault("exact_sku", "context")
+    if prior_confirmed and prior_confirmed.workpiece:
+        # Preserve already-confirmed workpiece (e.g., acrylic) against catalog-name ambiguity ("ألومنيوم/أكريليك")
+        cur_src = spec.field_sources.get("workpiece")
+        if spec.workpiece != prior_confirmed.workpiece and cur_src != "explicit":
+            spec.workpiece = prior_confirmed.workpiece
+            spec.field_sources["workpiece"] = "context"
+
+
+def _bind_pending_spec_number(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> bool:
+    """
+    If SessionState.pending_spec_field is set (single-field question) and customer replies with
+    a bare number (e.g., '35' or '35 مم'), deterministically bind it to pending_spec_field
+    and clear any misassigned numeric slot (such as cel_mm).
+    """
+    target_field = state.pending_spec_field
+    if not target_field or guarded_out.topic_switch:
+        return False
+    val = _parse_bare_number_mm(message)
+    if val is None:
+        return False
+    valid_numeric_slots = {"board_thickness_mm", "ced_mm", "shank_d_mm", "cel_mm", "oal_mm", "angle_deg", "flutes"}
+    if target_field not in valid_numeric_slots:
+        return False
+
+    if not guarded_out.items:
+        base = state.confirmed_specs.model_copy(deep=True) if state.confirmed_specs else RequestedItemSpec()
+        guarded_out.items.append(base)
+
+    item = guarded_out.items[0]
+    prior = state.confirmed_specs
+
+    # Clear misassigned numeric slots where the Reader placed this same bare number
+    for other_fld in ("cel_mm", "oal_mm", "ced_mm", "shank_d_mm", "board_thickness_mm"):
+        if other_fld == target_field:
+            continue
+        other_val = getattr(item, other_fld, None)
+        prior_val = getattr(prior, other_fld, None) if prior else None
+        if other_val is not None and abs(float(other_val) - val) < 1e-4 and prior_val is None:
+            setattr(item, other_fld, None)
+            item.field_sources.pop(other_fld, None)
+
+    bound_val: Any = int(round(val)) if target_field == "flutes" else val
+    setattr(item, target_field, bound_val)
+    item.field_sources[target_field] = "explicit"
+
+    # Clear pending_spec_field and remove from pending_question_fields
+    state.pending_spec_field = None
+    state.pending_question_fields = [f for f in state.pending_question_fields if f != target_field]
+    if guarded_out.intent in ("chitchat", "product_followup"):
+        guarded_out.intent = "recommendation_incomplete"
+    return True
 
 
 def _match_troubleshooting_mode(message: str, symptom: Optional[str]) -> Dict[str, Any]:
@@ -1469,6 +1653,11 @@ class CoreEngine:
             state.quotation_cart = []
             state.last_resolved_product = None
             state.last_confirmed_qty = None
+            state.confirmed_specs = None
+            state.pending_question_fields = []
+            state.pending_spec_field = None
+            state.last_asked_missing_sig = None
+            state.troubleshooting_turns = 0
             state.commercial_stage = "post_quotation"
             dry_tag = " (تجريبي)" if res.get("dry_run") else ""
             extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
@@ -1563,9 +1752,40 @@ class CoreEngine:
             else {}
         )
         if guarded_out.items:
+            _ground_spec_from_catalog(guarded_out.items[0], state.confirmed_specs)
             for k, v in guarded_out.items[0].model_dump(exclude_none=True).items():
                 if k != "field_sources":
+                    if k == "workpiece" and already_confirmed.get("workpiece") and guarded_out.items[0].field_sources.get("workpiece") != "explicit":
+                        continue
                     already_confirmed[k] = v
+        # Ensure exact_sku from state or last_resolved/last_created grounds tool_material in already_confirmed
+        known_sku = (
+            already_confirmed.get("exact_sku")
+            or (state.last_resolved_product.sku if state.last_resolved_product else None)
+            or (
+                (state.last_created_quotation or {}).get("items", [{}])[0].get("sku")
+                if state.last_created_quotation and state.last_created_quotation.get("items")
+                else None
+            )
+        )
+        if known_sku:
+            cat_it = load_catalog_by_sku().get(str(known_sku).strip().upper())
+            if cat_it and cat_it.get("material_code"):
+                already_confirmed["exact_sku"] = str(cat_it["item_code"])
+                already_confirmed["tool_material"] = str(cat_it["material_code"]).upper()
+                if not already_confirmed.get("family_code") and cat_it.get("family_code"):
+                    already_confirmed["family_code"] = str(cat_it["family_code"])
+
+        # Reset troubleshooting turn counter on normal product / quotation / company turns
+        if guarded_out.intent in (
+            "direct_product",
+            "recommendation_incomplete",
+            "recommendation_confused",
+            "quotation_request",
+            "product_followup",
+            "company_info",
+        ):
+            state.troubleshooting_turns = 0
 
         # 1. Explicit LLM error
         if guarded_out.llm_error:
@@ -1653,7 +1873,7 @@ class CoreEngine:
             if fp is not None:
                 return fp, [], None, 0.0
 
-        # 5. Troubleshooting & Safety Escalation
+        # 5. Troubleshooting & Safety Escalation (Stateful + SKU Grounded + Fast Human Handoff)
         if guarded_out.intent == "troubleshooting":
             is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
             mode = _match_troubleshooting_mode(message, guarded_out.troubleshooting_symptom)
@@ -1663,6 +1883,7 @@ class CoreEngine:
                     "immediate_action_ar",
                     "وقف الماكينة فوراً للأمان قبل أي فحص أو تشغيل تاني.",
                 )
+                state.troubleshooting_turns += 1
                 return (
                     DialogDecision(
                         action="safety_escalation",
@@ -1673,16 +1894,38 @@ class CoreEngine:
                         ],
                         safety_stop_required=True,
                         troubleshooting_snippet=mode,
+                        already_confirmed_specs=already_confirmed,
                     ),
                     [],
                     None,
                     0.0,
                 )
+            norm_msg = normalize_digits(message or "").lower()
+            is_frustrated = any(p in norm_msg for p in FRUSTRATION_ESCALATION_PHRASES)
+            if state.troubleshooting_turns >= 1 or is_frustrated:
+                state.troubleshooting_turns += 1
+                return (
+                    DialogDecision(
+                        action="troubleshooting_human_handoff",
+                        dialog_rule_fired="troubleshooting_human_handoff_fast_path",
+                        fast_path=True,
+                        fast_path_bubbles=[
+                            "تمام يا هندسة، وصلتني الصورة كاملة وحقك علينا. عشان نراجع معاك ظروف التشغيل والسرعات بدقة وما تتكررش المشكلة، هحوّلك دلوقتي لفني الدعم الفني يتواصل معاك فوراً."
+                        ],
+                        troubleshooting_snippet=mode,
+                        already_confirmed_specs=already_confirmed,
+                    ),
+                    [],
+                    None,
+                    0.0,
+                )
+            state.troubleshooting_turns += 1
             return (
                 DialogDecision(
                     action="troubleshooting_reply",
                     dialog_rule_fired=f"troubleshooting_{mode.get('id', 'general')}",
                     troubleshooting_snippet=mode,
+                    already_confirmed_specs=already_confirmed,
                 ),
                 [],
                 None,
@@ -1842,7 +2085,67 @@ class CoreEngine:
             if already_confirmed.get("board_thickness_mm") is None and already_confirmed.get("cel_mm") is None:
                 missing.append("board_thickness_mm")
             if missing:
+                missing_sig = "|".join(sorted(missing))
+                norm_msg = normalize_digits(message or "").lower()
+                has_family_or_wp = bool(already_confirmed.get("workpiece") or already_confirmed.get("family_code"))
+                is_browse_phrase = any(p in norm_msg for p in BROWSE_ESCAPE_PHRASES)
+                is_repeat_ask = bool(state.last_asked_missing_sig and state.last_asked_missing_sig == missing_sig)
+
+                if has_family_or_wp and (is_browse_phrase or is_repeat_ask):
+                    browse_spec = RequestedItemSpec(
+                        family_code=already_confirmed.get("family_code"),
+                        tool_material=already_confirmed.get("tool_material"),
+                        workpiece=already_confirmed.get("workpiece"),
+                        operation=already_confirmed.get("operation"),
+                        ced_mm=already_confirmed.get("ced_mm"),
+                        shank_d_mm=already_confirmed.get("shank_d_mm"),
+                        flutes=already_confirmed.get("flutes"),
+                    )
+                    cands = self.matcher.search(browse_spec, top_k=40)
+                    skus = [c.item_code for c in cands]
+                    live_map, erp_err, erp_ms = self.erp.fetch_items_live(skus) if skus else ({}, None, 0.0)
+                    in_stock_cands = [
+                        c for c in cands
+                        if (not erp_err) and live_map.get(c.item_code) and live_map[c.item_code].in_stock
+                    ]
+                    in_stock_shanks = sorted({c.shank_d_mm for c in in_stock_cands if c.shank_d_mm is not None})
+                    in_stock_diams = sorted({c.ced_mm for c in in_stock_cands if c.ced_mm is not None})
+                    if in_stock_shanks or in_stock_diams:
+                        parts_ar: List[str] = []
+                        if in_stock_shanks:
+                            sh_str = "، ".join(f"{_fmt_num(x)} مم" for x in in_stock_shanks[:8])
+                            parts_ar.append(f"الكعوب المتاحة حالياً في المخزن: {sh_str}")
+                        if in_stock_diams and "ced_mm" in missing:
+                            dm_str = "، ".join(f"{_fmt_num(x)} مم" for x in in_stock_diams[:8])
+                            parts_ar.append(f"والأقطار المتاحة: {dm_str}")
+                        ask_tail = "محتاج أنهي كعب فيهم وسمك اللوح عندك كام مم؟"
+                        if "shank_d_mm" not in missing and "board_thickness_mm" in missing:
+                            ask_tail = "سمك اللوح عندك كام مم؟"
+                        state.pending_question_fields = missing
+                        state.pending_spec_field = missing[0] if len(missing) == 1 else None
+                        state.last_asked_missing_sig = None
+                        return (
+                            DialogDecision(
+                                action="browse_available_options",
+                                dialog_rule_fired="browse_escape_or_anti_repeat_fast_path",
+                                fast_path=True,
+                                fast_path_bubbles=[f"المتاح عندنا حالياً يا هندسة — {'، '.join(parts_ar)}. {ask_tail}"],
+                                missing_fields=missing,
+                                already_confirmed_specs=already_confirmed,
+                                existence_summary={
+                                    "available_shanks_mm": in_stock_shanks,
+                                    "available_diameters_mm": in_stock_diams,
+                                },
+                                secondary_answers_ar=secondary_answers,
+                            ),
+                            [],
+                            None,
+                            erp_ms,
+                        )
+
                 state.pending_question_fields = missing
+                state.pending_spec_field = missing[0] if len(missing) == 1 else None
+                state.last_asked_missing_sig = missing_sig
                 return (
                     DialogDecision(
                         action="ask_missing_specs",
@@ -1923,8 +2226,11 @@ class CoreEngine:
         if new_displayed:
             state.displayed_products = new_displayed
             state.pending_question_fields = []
+            state.pending_spec_field = None
+            state.last_asked_missing_sig = None
 
         oos_details: List[Dict[str, Any]] = []
+        exact_spec_unavailable: List[Dict[str, Any]] = []
         shortfalls: List[Dict[str, Any]] = []
         for g in groups:
             if g.exact_out_of_stock or g.out_of_stock:
@@ -1937,6 +2243,47 @@ class CoreEngine:
                         "has_same_app_alternatives": bool(g.alternatives),
                     }
                 )
+            # Flag explicit requested ced_mm / shank_d_mm when ZERO returned candidates match it
+            if (
+                g.requested.ced_mm is not None
+                and g.requested.field_sources.get("ced_mm", "explicit") == "explicit"
+            ):
+                req_ced = float(g.requested.ced_mm)
+                has_exact_ced = any(
+                    c.ced_mm is not None and abs(float(c.ced_mm) - req_ced) < 0.05
+                    for c in g.candidates
+                )
+                if not has_exact_ced:
+                    exact_spec_unavailable.append(
+                        {
+                            "field": "ced_mm",
+                            "requested_value": req_ced,
+                            "family_code": g.requested.family_code,
+                            "message_ar": f"قطر {_fmt_num(req_ced)} مم غير متاح حالياً، وأقرب المقاسات المتاحة:",
+                        }
+                    )
+            if (
+                g.requested.shank_d_mm is not None
+                and g.requested.field_sources.get("shank_d_mm", "explicit") == "explicit"
+            ):
+                req_sh = float(g.requested.shank_d_mm)
+                has_exact_sh = any(
+                    c.shank_d_mm is not None
+                    and (
+                        abs(float(c.shank_d_mm) - req_sh) < 0.05
+                        or (round(req_sh, 1) in (12.0, 12.7) and round(float(c.shank_d_mm), 1) in (12.0, 12.7))
+                    )
+                    for c in g.candidates
+                )
+                if not has_exact_sh:
+                    exact_spec_unavailable.append(
+                        {
+                            "field": "shank_d_mm",
+                            "requested_value": req_sh,
+                            "family_code": g.requested.family_code,
+                            "message_ar": f"كعب {_fmt_num(req_sh)} مم غير متاح حالياً، وأقرب الكعوب المتاحة:",
+                        }
+                    )
             if g.stock_shortfall:
                 shortfalls.append(
                     {
@@ -1951,6 +2298,7 @@ class CoreEngine:
                     action="out_of_stock_notice",
                     dialog_rule_fired="exact_out_of_stock_no_misleading_substitute",
                     out_of_stock_details=oos_details,
+                    exact_spec_unavailable=exact_spec_unavailable,
                     requested_qty=guarded_out.quantity,
                 ),
                 groups,
@@ -1972,6 +2320,7 @@ class CoreEngine:
                 dialog_rule_fired="smart_grouped_products",
                 grouped_variants=grouped_lines,
                 out_of_stock_details=oos_details,
+                exact_spec_unavailable=exact_spec_unavailable,
                 stock_shortfalls=shortfalls,
                 verified_prices=v_prices,
                 verified_skus=v_skus,
@@ -1991,10 +2340,14 @@ class CoreEngine:
     ) -> Optional[ReaderOutput]:
         """
         Pure-Python Pre-Reader Fast-Path ($0.00, <5 ms) strictly for unambiguous exact/normalized turns:
+        (0) emergency safety triggers (with preventive-phrasing false-positive protection)
         (a) bare greetings when no active pending question
-        (b) bare affirmatives ONLY when confirming quotation / post-quotation reuse / resolved product+qty
+        (b) bare affirmatives ONLY when confirming quotation / post-quotation reuse / resolved product+qty / active troubleshooting Turn 2+
         (c) bare explicit SKU requests when an active/ordered product exists
         """
+        if _is_pre_reader_safety_emergency(message):
+            return ReaderOutput(intent="troubleshooting", troubleshooting_symptom="safety_emergency")
+
         if (
             _is_bare_greeting(message)
             and not state.pending_question_fields
@@ -2002,12 +2355,15 @@ class CoreEngine:
         ):
             return ReaderOutput(intent="chitchat")
 
-        if _is_bare_affirmative(message) and (
-            state.pending_quotation_confirmation
-            or (state.commercial_stage == "post_quotation" and state.created_quotation_id is not None)
-            or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
-        ):
-            return ReaderOutput(intent="quotation_request", affirms_previous=True)
+        if _is_bare_affirmative(message):
+            if state.active_intent == "troubleshooting" and state.troubleshooting_turns >= 1:
+                return ReaderOutput(intent="troubleshooting", affirms_previous=True)
+            if (
+                state.pending_quotation_confirmation
+                or (state.commercial_stage == "post_quotation" and state.created_quotation_id is not None)
+                or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
+            ):
+                return ReaderOutput(intent="quotation_request", affirms_previous=True)
 
         if _is_bare_sku_request(message) and (
             (state.last_created_quotation and state.last_created_quotation.get("items"))
@@ -2055,6 +2411,11 @@ class CoreEngine:
             guarded_out, stripped, normalized = apply_number_and_unit_guard(
                 reader_out, cust_msgs, state=cur_state
             )
+            # Deterministically bind bare-number reply to pending_spec_field (e.g., "35" -> board_thickness_mm)
+            _bind_pending_spec_number(message, guarded_out, cur_state)
+            # Ground tool_material from catalog_clean.json when exact_sku is known; preserve confirmed workpiece
+            for it in guarded_out.items:
+                _ground_spec_from_catalog(it, cur_state.confirmed_specs)
         else:
             guarded_out, stripped, normalized = reader_out, [], []
 
@@ -2062,7 +2423,7 @@ class CoreEngine:
         cur_state.recent_turns.append({"role": "user", "content": message})
         if not guarded_out.llm_error and not guarded_out.topic_switch:
             cur_state.active_intent = guarded_out.intent
-            if guarded_out.items and guarded_out.intent in ("direct_product", "recommendation_incomplete"):
+            if guarded_out.items and guarded_out.intent in ("direct_product", "recommendation_incomplete", "troubleshooting"):
                 cur_state.confirmed_specs = guarded_out.items[0].model_copy(deep=True)
 
         # Stage 2: Dialog Decision (Resolver + Matcher + Live ERPNext + Smart Grouping + Fast-Path)

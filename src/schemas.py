@@ -268,6 +268,9 @@ class SessionState(BaseModel):
     active_intent: Optional[IntentLiteral] = None
     confirmed_specs: Optional[RequestedItemSpec] = None
     pending_question_fields: List[str] = Field(default_factory=list)
+    pending_spec_field: Optional[str] = None
+    last_asked_missing_sig: Optional[str] = None
+    troubleshooting_turns: int = 0
     displayed_products: List[DisplayedProduct] = Field(default_factory=list)
     last_resolved_product: Optional[DisplayedProduct] = None
     last_confirmed_qty: Optional[int] = None
@@ -389,6 +392,7 @@ class DialogDecision(BaseModel):
     already_confirmed_specs: Dict[str, Any] = Field(default_factory=dict)
     ambiguous_numbers: List[AmbiguousNumber] = Field(default_factory=list)
     out_of_stock_details: List[Dict[str, Any]] = Field(default_factory=list)
+    exact_spec_unavailable: List[Dict[str, Any]] = Field(default_factory=list)
     stock_shortfalls: List[Dict[str, Any]] = Field(default_factory=list)
     verified_prices: List[float] = Field(default_factory=list)
     verified_skus: List[str] = Field(default_factory=list)
