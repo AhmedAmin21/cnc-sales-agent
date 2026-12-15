@@ -142,6 +142,21 @@ EXPLICIT_SKU_KEYWORDS = (
 )
 
 ACCESSORY_FAMILIES = {"COLLET", "NUT", "SPANNER", "EXT_HOLDER", "BRUSH"}
+TOOL_HOLDING_FAMILIES = ACCESSORY_FAMILIES
+ER_SERIES_RE = re.compile(
+    r"(?:er|إي\s*آر|اي\s*ار|اى\s*ار|إي\s*ار|اي\s*آر)[\s\-_]*(11|16|20|25|32)\b",
+    re.IGNORECASE,
+)
+COLLET_QA_TRIGGERS = (
+    "0.008",
+    "الكولت العادي",
+    "كولت الدقة",
+    "الكولت الدقة",
+    "دقة الكولت",
+    "كولت دقة",
+)
+COLLET_COMPAT_SAFETY_VERBS = ("ينفع", "يركب", "أركب", "اركب", "أركبها", "اركبها", "تركب", "تطابق", "يطابق")
+TOOL_HOLDING_MENTION_WORDS = ("كولت", "صامولة", "صاموله", "تطويلة", "تطويله", "مفتاح كولت", "سبندل")
 SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
 STONE_WORKPIECES = {"marble_granite"}
@@ -469,6 +484,72 @@ MATERIAL_BIT_TYPE_TERMS = (
 )
 
 
+def _extract_er_series(text: str) -> Optional[str]:
+    """Deterministically extract ER11/ER16/ER20/ER25/ER32 from Arabic or Latin text."""
+    norm = normalize_digits(text or "")
+    m = ER_SERIES_RE.search(norm)
+    if not m:
+        return None
+    return f"ER{m.group(1)}"
+
+
+def _detect_tool_holding_family_from_text(text: str) -> Optional[str]:
+    norm = normalize_digits(text or "").lower()
+    if any(w in norm for w in ("تطويلة", "تطويله", "وصلة تطويلة", "وصله تطويله", "ext_holder", "extension")):
+        return "EXT_HOLDER"
+    if any(w in norm for w in ("صامولة", "صاموله", "صواميل", "nut")):
+        return "NUT"
+    if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "spanner")):
+        return "SPANNER"
+    if "كولت" in norm or "collet" in norm:
+        return "COLLET"
+    return None
+
+
+def _is_pure_collet_technical_qa(message: str, guarded_out: ReaderOutput) -> bool:
+    """
+    True when customer asks a conceptual or metric/inch safety question about collets/holders
+    (e.g. 'إيه الفرق بين الكولت العادي والكولت الدقة 0.008؟' or 'عندي بنطة كعب 6 مم ينفع أركبها على كولت 6.35؟')
+    WITHOUT asking to buy or requesting prices.
+    """
+    norm = normalize_digits(message or "").lower()
+    if not any(w in norm for w in TOOL_HOLDING_MENTION_WORDS) and "collet" not in norm:
+        return False
+    if guarded_out.quantity is not None or guarded_out.wants_price or guarded_out.wants_images:
+        return False
+    if any(b in norm for b in ("عاوز", "عايز", "محتاج", "بكام", "سعر", "سعرها", "سعره", "عندكم", "عندك", "هات")):
+        return False
+    # Case A: 0.008 vs standard collet conceptual comparison
+    if any(t in norm for t in COLLET_QA_TRIGGERS) and (
+        any(c in norm for c in COMPARISON_CUES) or "فرق" in norm or "ميزة" in norm or "مميزات" in norm or "ليه" in norm
+    ):
+        return True
+    # Case B: Metric vs inch or collet compatibility safety question ("ينفع أركبها على كولت 6.35؟")
+    if any(v in norm for v in COLLET_COMPAT_SAFETY_VERBS):
+        return True
+    return False
+
+
+def _build_tool_holding_variant_note(c: CandidateItem) -> Optional[str]:
+    """Concise Arabic variant note for COLLET / NUT / EXT_HOLDER / SPANNER."""
+    name = (c.item_name or "").upper()
+    notes: List[str] = []
+    if c.family_code == "NUT":
+        if "-HN" in name:
+            notes.append("سداسية HN")
+        elif "-SN" in name:
+            notes.append("دائرية SN")
+    if "0.008" in name or c.precision_or_nut == 0.008:
+        notes.append("دقة 0.008 مم")
+    if c.family_code == "EXT_HOLDER":
+        m_len = re.search(r"-(100|150)(?:-|$)", name)
+        if m_len:
+            notes.append(f"طول {m_len.group(1)} مم")
+        elif c.oal_mm:
+            notes.append(f"طول {_fmt_num(c.oal_mm)} مم")
+    return "، ".join(notes) if notes else None
+
+
 def _is_explicit_recommendation_ask(message: str) -> bool:
     norm = normalize_digits(message or "").lower()
     return any(p in norm for p in EXPLICIT_RECOMMENDATION_PHRASES)
@@ -774,6 +855,7 @@ def apply_number_and_unit_guard(
                 "flutes",
                 "milling_direction",
                 "brand_or_alloy",
+                "er_series",
                 "board_thickness_mm",
             ):
                 cur_val = getattr(item, fld, None)
@@ -786,6 +868,60 @@ def apply_number_and_unit_guard(
                     elif cur_src == "inferred" and prev_src == "explicit":
                         setattr(item, fld, prev_val)
                         item.field_sources[fld] = "context"
+
+    # Deterministic ER series extraction & tool-holding bore normalization (runs even if guarded.items is empty)
+    latest_msg = customer_messages[-1] if customer_messages else ""
+    norm_latest_low = normalize_digits(latest_msg).lower()
+    mentions_cutting_bit = any(
+        w in norm_latest_low for w in ("بنطة", "بنطه", "بنط", "اند ميل", "اندميل", "بول نوز", "حرف v", "حلية", "حليه")
+    )
+    det_er = _extract_er_series(latest_msg)
+    det_th_fam = _detect_tool_holding_family_from_text(latest_msg)
+    if not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
+        guarded.items.append(
+            RequestedItemSpec(
+                family_code=det_th_fam,
+                er_series=det_er,
+                field_sources={k: "explicit" for k, v in (("family_code", det_th_fam), ("er_series", det_er)) if v},
+            )
+        )
+    for item in guarded.items:
+        if det_er and not item.er_series:
+            item.set_with_provenance("er_series", det_er, "explicit")
+        if det_th_fam:
+            if not item.family_code:
+                item.set_with_provenance("family_code", det_th_fam, "explicit")
+            elif det_th_fam in ("NUT", "EXT_HOLDER", "SPANNER") and not mentions_cutting_bit:
+                # Deterministic override when Reader misclassifies صامولة / تطويلة / مفتاح كولت as COLLET/EM/OTHER
+                item.family_code = det_th_fam
+                item.field_sources["family_code"] = "explicit"
+        # Also inherit prior er_series from SessionState when staying in tool-holding families
+        if (
+            not item.er_series
+            and state
+            and state.confirmed_specs
+            and state.confirmed_specs.er_series
+            and not guarded.topic_switch
+            and str(item.family_code or "").upper() in TOOL_HOLDING_FAMILIES
+        ):
+            item.set_with_provenance("er_series", state.confirmed_specs.er_series, "context")
+        fam_u = str(item.family_code or "").upper()
+        # Prevent ER number (e.g. 20 from ER20) from leaking into ced_mm/shank_d_mm on tool-holding items
+        if item.er_series and fam_u in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER"):
+            er_num = float(item.er_series.replace("ER", ""))
+            stripped_er_msg = ER_SERIES_RE.sub(" ", normalize_digits(latest_msg))
+            other_nums = {round(float(x), 3) for x in NUMBER_TOKEN_RE.findall(stripped_er_msg)}
+            if item.ced_mm is not None and abs(float(item.ced_mm) - er_num) < 0.05 and round(er_num, 3) not in other_nums:
+                item.ced_mm = None
+                item.field_sources.pop("ced_mm", None)
+            if item.shank_d_mm is not None and abs(float(item.shank_d_mm) - er_num) < 0.05 and round(er_num, 3) not in other_nums:
+                item.shank_d_mm = None
+                item.field_sources.pop("shank_d_mm", None)
+        # Catalog stores COLLET bore size in shank_d_mm (ced_mm is None)
+        if fam_u == "COLLET" and item.shank_d_mm is None and item.ced_mm is not None:
+            item.shank_d_mm = item.ced_mm
+            item.field_sources["shank_d_mm"] = item.field_sources.pop("ced_mm", "explicit")
+            item.ced_mm = None
 
     return guarded, stripped, normalized
 
@@ -1056,6 +1192,15 @@ class SoftCatalogMatcher:
             else:
                 score -= 15.0
 
+        if spec.er_series:
+            req_er = str(spec.er_series).upper()
+            row_er = str(row.get("er_series") or "").upper() or (_extract_er_series(str(row.get("item_name") or "")) or "")
+            if row_er == req_er:
+                score += 45.0
+                reasons.append(f"er_series={row_er}")
+            elif fam in ("COLLET", "NUT", "EXT_HOLDER", "SPANNER"):
+                score -= 40.0
+
         return score, reasons
 
     def search(self, spec: RequestedItemSpec, top_k: int = 15) -> List[CandidateItem]:
@@ -1097,6 +1242,8 @@ class SoftCatalogMatcher:
                     milling_direction=row.get("milling_direction"),
                     alloy_brand=row.get("alloy_brand"),
                     taper_angle_deg=row.get("taper_angle_deg"),
+                    er_series=(str(row.get("er_series") or "").upper() or _extract_er_series(str(row.get("item_name") or ""))),
+                    precision_or_nut=row.get("precision_or_nut"),
                     price_tier=row.get("price_tier"),
                     is_double_ended=is_de,
                     score=round(sc, 2),
@@ -1205,6 +1352,7 @@ def group_candidates(
             key = (
                 c.family_code,
                 c.material_code,
+                c.er_series,
                 c.ced_mm,
                 c.shank_d_mm,
                 c.flutes,
@@ -1213,11 +1361,17 @@ def group_candidates(
             buckets.setdefault(key, []).append(c)
 
         for key, items in buckets.items():
-            fam, mat, ced, shank, flutes, direction = key
+            fam, mat, er_ser, ced, shank, flutes, direction = key
             fam_ar = FAMILY_SHORT_AR.get(fam, items[0].family_name_ar or fam)
             mat_ar = _material_label_ar(mat)
+            if fam in TOOL_HOLDING_FAMILIES and er_ser:
+                # Replace generic "ER" in "كولت ER" with the exact ER series (e.g. "كولت ER20")
+                if fam == "COLLET":
+                    fam_ar = f"كولت {er_ser}"
+                elif er_ser not in fam_ar:
+                    fam_ar = f"{fam_ar} {er_ser}"
             parts = [fam_ar]
-            if mat_ar:
+            if mat_ar and fam not in TOOL_HOLDING_FAMILIES:
                 parts.append(mat_ar)
             if flutes == 1:
                 parts.append("سن واحد")
@@ -1225,13 +1379,13 @@ def group_candidates(
                 parts.append(f"{flutes} ريشة")
             if direction == "UM&DM":
                 parts.append("أب أند داون")
-            if ced is not None:
+            if ced is not None and fam != "EXT_HOLDER":
                 parts.append(f"{_fmt_num(ced)} مم")
             if shank is not None:
                 parts.append(f"كعب {_fmt_num(shank)}")
             label_ar = " ".join(parts)
 
-            # Deduplicate identical (cel_mm, oal_mm, price_egp) lines while keeping best stock
+            # Deduplicate identical lines (for tool-holding keep distinct ER/precision/nut/length variants!)
             seen_sig: Set[Tuple[Any, ...]] = set()
             variant_rows: List[Dict[str, Any]] = []
             max_avail = 0.0
@@ -1240,7 +1394,12 @@ def group_candidates(
                 avail = c.live.unreserved_stock if c.live else 0.0
                 img_url = c.live.image_url if c.live else None
                 max_avail = max(max_avail, avail)
-                sig = (c.cel_mm, c.oal_mm, price)
+                v_note = _build_tool_holding_variant_note(c) if fam in TOOL_HOLDING_FAMILIES else None
+                sig = (
+                    (c.er_series, v_note, c.item_name, price)
+                    if fam in TOOL_HOLDING_FAMILIES
+                    else (c.cel_mm, c.oal_mm, price)
+                )
                 if sig in seen_sig:
                     continue
                 seen_sig.add(sig)
@@ -1250,17 +1409,20 @@ def group_candidates(
                 verified_skus.append(c.item_code)
                 rec_stocks.append(avail)
 
-                variant_rows.append(
-                    {
-                        "position": pos,
-                        "sku": c.item_code,
-                        "cel_mm": c.cel_mm,
-                        "oal_mm": c.oal_mm,
-                        "price_egp": price,
-                        "available_qty": avail,
-                        "image_url": img_url,
-                    }
-                )
+                row_dict: Dict[str, Any] = {
+                    "position": pos,
+                    "sku": c.item_code,
+                    "cel_mm": c.cel_mm,
+                    "oal_mm": c.oal_mm,
+                    "price_egp": price,
+                    "available_qty": avail,
+                    "image_url": img_url,
+                }
+                if c.er_series:
+                    row_dict["er_series"] = c.er_series
+                if v_note:
+                    row_dict["variant_note"] = v_note
+                variant_rows.append(row_dict)
                 displayed_list.append(
                     DisplayedProduct(
                         position=pos,
@@ -1276,6 +1438,7 @@ def group_candidates(
                             "oal_mm": c.oal_mm,
                             "flutes": c.flutes,
                             "family_code": c.family_code,
+                            "er_series": c.er_series,
                         },
                         price_egp=price,
                         available_qty=avail,
@@ -1292,6 +1455,7 @@ def group_candidates(
                     group_label_ar=label_ar,
                     family_code=fam,
                     material_code=mat,
+                    er_series=er_ser,
                     ced_mm=ced,
                     shank_d_mm=shank,
                     flutes=flutes,
@@ -1639,7 +1803,8 @@ class CoreEngine:
         all_skus: List[str] = []
         for sp in specs:
             req_depth = sp.board_thickness_mm if sp.board_thickness_mm is not None else sp.cel_mm
-            fetch_k = 30 if (sp.ced_mm is None and req_depth is not None and float(req_depth) >= 12.0) else 15
+            is_th_er = bool(sp.er_series or str(sp.family_code or "").upper() in TOOL_HOLDING_FAMILIES)
+            fetch_k = 30 if (is_th_er or (sp.ced_mm is None and req_depth is not None and float(req_depth) >= 12.0)) else 15
             cands = self.matcher.search(sp, top_k=fetch_k)
             raw_groups.append((sp, cands))
             all_skus.extend(c.item_code for c in cands)
@@ -1683,7 +1848,16 @@ class CoreEngine:
                 c for c in in_stock_cands if _is_specialty_allowed(sp, c.family_code)
             ]
 
-            # Precedence #4a: Strict metric/inch shank separation (3 != 3.175, 6 != 6.35, 12 != 12.7)
+            # Precedence #4a: Strict ER series filtering for tool-holding families (ER20 never silently returns ER32)
+            if sp.er_series:
+                req_er = str(sp.er_series).upper()
+                exact_er_cands = [
+                    c for c in same_app_in_stock if str(c.er_series or "").upper() == req_er
+                ]
+                if exact_er_cands:
+                    same_app_in_stock = exact_er_cands
+
+            # Precedence #4a2: Strict metric/inch shank separation (3 != 3.175, 6 != 6.35, 12 != 12.7)
             if (
                 sp.shank_d_mm is not None
                 and sp.field_sources.get("shank_d_mm", "explicit") == "explicit"
@@ -2246,6 +2420,30 @@ class CoreEngine:
                 0.0,
             )
 
+        # 4c. Pure Technical Collet / Holder Q&A without purchase/price intent
+        # (e.g., "إيه الفرق بين الكولت العادي والكولت الدقة 0.008؟" or "عندي بنطة كعب 6 مم ينفع أركبها على كولت 6.35؟")
+        # -> Answer cleanly with collets_and_nuts skill and ZERO random product dump!
+        if _is_pure_collet_technical_qa(message, guarded_out):
+            return (
+                DialogDecision(
+                    action="collet_technical_qa",
+                    dialog_rule_fired="collet_technical_qa_writer",
+                    fast_path=False,
+                    grouped_variants=[],
+                    already_confirmed_specs=already_confirmed,
+                    active_skill="collets_and_nuts",
+                    followup_context={
+                        "do_not_relist_table": True,
+                        "no_product_dump": True,
+                        "answer_concisely_ar": "أجب على السؤال الفني أو سؤال أمان الكولت بوضوح في 2–3 جمل بدون عرض قائمة مقاسات عشوائية، واختم بسؤال قصير عن مقاس الـ ER أو كعب البنطة لو محتاج ترشيح.",
+                    },
+                    secondary_answers_ar=secondary_answers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
         # 5. Troubleshooting & Safety Escalation (Stateful + SKU Grounded + Fast Human Handoff)
         if guarded_out.intent == "troubleshooting":
             is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
@@ -2602,7 +2800,13 @@ class CoreEngine:
         )
 
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
-        if guarded_out.intent == "recommendation_incomplete":
+        # Tool-holding items (COLLET/NUT/EXT_HOLDER/SPANNER) with known er_series or shank do NOT need workpiece/board_thickness!
+        is_ready_tool_holding = any(
+            str(it.family_code or "").upper() in ("COLLET", "NUT", "EXT_HOLDER", "SPANNER")
+            and (it.er_series is not None or it.shank_d_mm is not None)
+            for it in guarded_out.items
+        )
+        if guarded_out.intent == "recommendation_incomplete" and not is_ready_tool_holding:
             missing: List[str] = []
             if not already_confirmed.get("workpiece"):
                 missing.append("workpiece")
@@ -2842,12 +3046,17 @@ class CoreEngine:
                 erp_ms,
             )
 
-        # Existence check ("عندكم بنط ألومنيوم؟") -> ONLY when BOTH ced_mm and shank_d_mm are None!
-        # If customer specified a diameter or shank (e.g. "طب كعب ٨ موجود؟"), show matching in-stock options + live prices directly.
+        # Existence check ("عندكم بنط ألومنيوم؟") -> ONLY when BOTH ced_mm and shank_d_mm are None
+        # AND NOT a direct tool-holding ER/price inquiry (NUT/EXT_HOLDER/SPANNER have no ced_mm/shank_d_mm!).
         all_dims_unspecified = all(
             (it.ced_mm is None and it.shank_d_mm is None) for it in guarded_out.items
         )
-        if guarded_out.is_existence_check and all_dims_unspecified:
+        is_direct_tool_holding_lookup = any(
+            str(it.family_code or "").upper() in ("NUT", "EXT_HOLDER", "SPANNER", "COLLET")
+            and (it.er_series is not None or guarded_out.wants_price)
+            for it in guarded_out.items
+        )
+        if guarded_out.is_existence_check and all_dims_unspecified and not is_direct_tool_holding_lookup:
             in_stock_diams = sorted(
                 {c.ced_mm for g in groups for c in g.candidates if c.ced_mm is not None}
             )
@@ -2947,6 +3156,18 @@ class CoreEngine:
                             "message_ar": msg_ar,
                         }
                     )
+            if g.requested.er_series:
+                req_er = str(g.requested.er_series).upper()
+                has_exact_er = any(str(c.er_series or "").upper() == req_er for c in g.candidates)
+                if not has_exact_er:
+                    exact_spec_unavailable.append(
+                        {
+                            "field": "er_series",
+                            "requested_value": req_er,
+                            "family_code": g.requested.family_code,
+                            "message_ar": f"مقاس {req_er} غير متاح حالياً في المخزن، والمقاسات المتاحة:",
+                        }
+                    )
             if g.stock_shortfall:
                 shortfalls.append(
                     {
@@ -2977,8 +3198,12 @@ class CoreEngine:
                         ImageAttachment(sku=p.sku, label_ar=p.family_name_ar, url=p.image_url)
                     )
 
-        # Precedence #4c: Roughing-only (REM) limitation note when customer asked for cutting + finishing (persisted in state.wants_finishing)
+        # Attach collets_and_nuts skill ONLY on tool-holding turns (cutting-bit turns stay None -> 0 extra tokens!)
         shown_fams = {gl.family_code.upper() for gl in grouped_lines if gl.family_code}
+        if selected_skill is None and (shown_fams & TOOL_HOLDING_FAMILIES):
+            selected_skill = "collets_and_nuts"
+
+        # Precedence #4c: Roughing-only (REM) limitation note when customer asked for cutting + finishing (persisted in state.wants_finishing)
         if state.wants_finishing and "REM" in shown_fams and not (shown_fams & {"EM", "FEM", "SEM"}):
             secondary_answers = list(secondary_answers) + [
                 "ملحوظة: بنطة التكسير المشرشرة (REM) مخصصة للتخشين والتكسير السريع وبتترك حافة خشنة، فبتحتاج تشطيب خفيف بعدها عشان التنعيم."
