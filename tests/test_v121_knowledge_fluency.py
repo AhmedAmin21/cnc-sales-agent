@@ -145,10 +145,13 @@ class TestV121KnowledgeFluency(unittest.TestCase):
         assert g5 is not None
         self.assertIn("price_objections_hesitation", [x["id"] for x in g5])
 
-        # 6. roughing_finishing_and_spiral
+        # 6. roughing_finishing_and_spiral (including verb/colloquial forms like "أخشن" & "TBN")
         g6 = _select_approved_guidance("محتاج بنطة لـ MDF ملبس وشين من غير تقشير", plain_ro, empty_state)
         assert g6 is not None
         self.assertIn("roughing_finishing_and_spiral", [x["id"] for x in g6])
+        g6_verb = _select_approved_guidance("أشتغل بـ TBN على طول ولا أخشن الأول؟", plain_ro, empty_state)
+        assert g6_verb is not None
+        self.assertIn("roughing_finishing_and_spiral", [x["id"] for x in g6_verb])
 
         # 7. two_option_sales_framing (when matched in-stock groups contain both economy/HSS and standard/premium C)
         mixed_group = ItemMatchGroup(
