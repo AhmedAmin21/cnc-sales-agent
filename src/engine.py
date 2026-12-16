@@ -760,10 +760,42 @@ def _detect_tool_holding_family_from_text(text: str) -> Optional[str]:
         return "EXT_HOLDER"
     if any(w in norm for w in ("صامولة", "صاموله", "صواميل", "nut")):
         return "NUT"
-    if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "spanner")):
+    if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "مفتاح ربط", "spanner")):
         return "SPANNER"
     if "كولت" in norm or "collet" in norm:
         return "COLLET"
+    return None
+
+
+def _detect_all_tool_holding_families(text: str) -> Set[str]:
+    """Detect ALL tool-holding families mentioned in a single message (supports mixed collet+nut+spanner)."""
+    norm = normalize_digits(text or "").lower()
+    fams: Set[str] = set()
+    if any(w in norm for w in ("تطويلة", "تطويله", "وصلة تطويلة", "وصله تطويله", "ext_holder", "extension")):
+        fams.add("EXT_HOLDER")
+    if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "مفتاح ربط", "spanner")):
+        fams.add("SPANNER")
+    # Strip spanner phrase before checking صامولة so "مفتاح صامولة" alone doesn't falsely add NUT unless صامولة appears separately
+    norm_no_spanner = re.sub(r"مفتاح\s+(?:ربط\s+(?:لـ?)?(?:ال)?|لـ?)?صامول[ةه]", " ", norm)
+    if any(w in norm_no_spanner for w in ("صامولة", "صاموله", "صواميل", "nut")):
+        fams.add("NUT")
+    if "كولت" in norm or "collet" in norm:
+        fams.add("COLLET")
+    return fams
+
+
+def _extract_collet_bore_from_text(text: str) -> Optional[float]:
+    """Extract explicit bore size right next to 'كولت' (e.g., 'كولت 6 ملي', 'كولت ER20 مقاس 6')."""
+    norm = normalize_digits(text or "").lower()
+    m = re.search(
+        r"(?:كولت|collet)\s*(?:(?:er|إي\s*آر|اي\s*ار)[\s\-_]*\d+\s*)?(?:مقاس\s*)?(\d+(?:\.\d+)?)\s*(?:ملي|مم|مل|ملم|mm)?",
+        norm,
+        re.IGNORECASE,
+    )
+    if m:
+        val = float(m.group(1))
+        if val not in (11.0, 16.0, 20.0, 25.0, 32.0) or re.search(r"(?:ملي|مم|مل|ملم|mm)", m.group(0)):
+            return val
     return None
 
 
@@ -1330,26 +1362,84 @@ def apply_number_and_unit_guard(
     mentions_cutting_bit = any(
         w in norm_latest_low for w in ("بنطة", "بنطه", "بنط", "اند ميل", "اندميل", "بول نوز", "حرف v", "حلية", "حليه")
     )
+    mentions_cutting_bit_or_ref = (
+        mentions_cutting_bit
+        or bool(guarded.referenced_displayed_positions)
+        or bool(guarded.referenced_attributes)
+    )
     det_er = _extract_er_series(latest_msg)
+    det_th_fams = _detect_all_tool_holding_families(latest_msg)
     det_th_fam = _detect_tool_holding_family_from_text(latest_msg)
+    cat_by_sku = load_catalog_by_sku()
+
     if not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
-        guarded.items.append(
-            RequestedItemSpec(
-                family_code=det_th_fam,
-                er_series=det_er,
-                field_sources={k: "explicit" for k, v in (("family_code", det_th_fam), ("er_series", det_er)) if v},
+        if len(det_th_fams) >= 2:
+            for th_f in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER"):
+                if th_f in det_th_fams:
+                    bore = _extract_collet_bore_from_text(latest_msg) if th_f == "COLLET" else None
+                    fs: Dict[str, str] = {"family_code": "explicit"}
+                    if det_er:
+                        fs["er_series"] = "explicit"
+                    if bore is not None:
+                        fs["shank_d_mm"] = "explicit"
+                    guarded.items.append(
+                        RequestedItemSpec(
+                            family_code=th_f,
+                            er_series=det_er,
+                            shank_d_mm=bore,
+                            field_sources=fs,  # type: ignore[arg-type]
+                        )
+                    )
+        else:
+            guarded.items.append(
+                RequestedItemSpec(
+                    family_code=det_th_fam,
+                    er_series=det_er,
+                    field_sources={k: "explicit" for k, v in (("family_code", det_th_fam), ("er_series", det_er)) if v},
+                )
             )
-        )
+
     for item in guarded.items:
-        if det_er and not item.er_series:
+        # Clean non-catalog fake exact_sku (e.g. Reader emitting exact_sku="ER25" on a collet)
+        if item.exact_sku:
+            sku_u = item.exact_sku.strip().upper()
+            if sku_u not in cat_by_sku:
+                er_from_sku = _extract_er_series(sku_u)
+                if er_from_sku and not item.er_series:
+                    item.set_with_provenance("er_series", er_from_sku, "explicit")
+                if er_from_sku or sku_u in ("ER11", "ER16", "ER20", "ER25", "ER32"):
+                    item.exact_sku = None
+                    item.field_sources.pop("exact_sku", None)
+        # Clean ER series leaked into brand_or_alloy (e.g. brand_or_alloy="ER20" on a nut)
+        if item.brand_or_alloy:
+            er_from_brand = _extract_er_series(item.brand_or_alloy)
+            if er_from_brand and re.fullmatch(r"(?:er[\s\-_]*)?\d+", item.brand_or_alloy.strip(), re.IGNORECASE):
+                if not item.er_series:
+                    item.set_with_provenance("er_series", er_from_brand, "explicit")
+                item.brand_or_alloy = None
+                item.field_sources.pop("brand_or_alloy", None)
+
+        fam_u_pre = str(item.family_code or "").upper()
+        is_cutting_bit_item = bool(
+            (fam_u_pre and fam_u_pre not in TOOL_HOLDING_FAMILIES)
+            and (item.cel_mm is not None or item.board_thickness_mm is not None or item.workpiece is not None)
+        )
+        # Only attach ER series to tool-holding or untyped items (NEVER leak ER onto cutting bits!)
+        if det_er and not item.er_series and (not fam_u_pre or fam_u_pre in TOOL_HOLDING_FAMILIES):
             item.set_with_provenance("er_series", det_er, "explicit")
-        if det_th_fam:
+        if det_th_fam and not is_cutting_bit_item:
             if not item.family_code:
                 item.set_with_provenance("family_code", det_th_fam, "explicit")
-            elif det_th_fam in ("NUT", "EXT_HOLDER", "SPANNER") and not mentions_cutting_bit:
-                # Deterministic override when Reader misclassifies صامولة / تطويلة / مفتاح كولت as COLLET/EM/OTHER
+            elif (
+                len(det_th_fams) == 1
+                and det_th_fam in ("NUT", "EXT_HOLDER", "SPANNER")
+                and not mentions_cutting_bit_or_ref
+            ):
+                # Deterministic override ONLY when a single non-collet tool-holding family is requested
+                # (NEVER overwrite COLLET items in a mixed collet+nut turn!)
                 item.family_code = det_th_fam
                 item.field_sources["family_code"] = "explicit"
+
         # Also inherit prior er_series from SessionState when staying in tool-holding families
         if (
             not item.er_series
@@ -1377,6 +1467,65 @@ def apply_number_and_unit_guard(
             item.shank_d_mm = item.ced_mm
             item.field_sources["shank_d_mm"] = item.field_sources.pop("ced_mm", "explicit")
             item.ced_mm = None
+
+    # Mixed COLLET + NUT integrity guard: when customer explicitly mentions BOTH كولت and صامولة
+    # in the same turn, guarantee BOTH a COLLET item (with bore) AND a NUT item (bore-free) survive!
+    if "COLLET" in det_th_fams and "NUT" in det_th_fams:
+        has_collet = any(str(it.family_code or "").upper() == "COLLET" for it in guarded.items)
+        if not has_collet:
+            # Re-tag a bore-bearing non-cutting NUT item back to COLLET
+            for it in guarded.items:
+                fam_u = str(it.family_code or "").upper()
+                has_bore = (it.ced_mm is not None or it.shank_d_mm is not None)
+                is_cut = (it.cel_mm is not None or it.board_thickness_mm is not None or it.workpiece is not None)
+                if fam_u == "NUT" and has_bore and not is_cut:
+                    it.family_code = "COLLET"
+                    it.field_sources["family_code"] = "explicit"
+                    if it.shank_d_mm is None and it.ced_mm is not None:
+                        it.shank_d_mm = it.ced_mm
+                        it.field_sources["shank_d_mm"] = it.field_sources.pop("ced_mm", "explicit")
+                        it.ced_mm = None
+                    has_collet = True
+                    break
+        if not has_collet:
+            bore = _extract_collet_bore_from_text(latest_msg)
+            fs_c: Dict[str, str] = {"family_code": "explicit"}
+            if det_er:
+                fs_c["er_series"] = "explicit"
+            if bore is not None:
+                fs_c["shank_d_mm"] = "explicit"
+            guarded.items.append(
+                RequestedItemSpec(
+                    family_code="COLLET",
+                    er_series=det_er,
+                    shank_d_mm=bore,
+                    field_sources=fs_c,  # type: ignore[arg-type]
+                )
+            )
+        has_nut = any(str(it.family_code or "").upper() == "NUT" for it in guarded.items)
+        if not has_nut:
+            fs_n: Dict[str, str] = {"family_code": "explicit"}
+            if det_er:
+                fs_n["er_series"] = "explicit"
+            guarded.items.append(
+                RequestedItemSpec(
+                    family_code="NUT",
+                    er_series=det_er,
+                    field_sources=fs_n,  # type: ignore[arg-type]
+                )
+            )
+        # Ensure NUT items in a mixed collet+nut turn do not carry leaked bore diameters (catalog NUT has ced/shank=None)
+        for it in guarded.items:
+            if str(it.family_code or "").upper() == "NUT":
+                it.ced_mm = None
+                it.shank_d_mm = None
+                it.field_sources.pop("ced_mm", None)
+                it.field_sources.pop("shank_d_mm", None)
+                if det_er and not it.er_series:
+                    it.set_with_provenance("er_series", det_er, "explicit")
+            elif str(it.family_code or "").upper() == "COLLET":
+                if det_er and not it.er_series:
+                    it.set_with_provenance("er_series", det_er, "explicit")
 
     return guarded, stripped, normalized
 
@@ -1747,7 +1896,16 @@ def resolve_displayed_references(
     # 2. Attribute matching against displayed_products ("بكام البنطة ال 6 ملي سلاح 25 وصورها")
     attrs = dict(reader_out.referenced_attributes or {})
     if not attrs and reader_out.items:
+        disp_fams = {str(p.family_code or "").upper() for p in displayed if p.family_code}
+        disp_has_th = bool(disp_fams & TOOL_HOLDING_FAMILIES)
+        # Prefer the cutting-bit item when displayed products are cutting bits and turn adds tool-holding items
         it0 = reader_out.items[0]
+        if not disp_has_th:
+            for cand_it in reader_out.items:
+                cf = str(cand_it.family_code or "").upper()
+                if cf and cf not in TOOL_HOLDING_FAMILIES:
+                    it0 = cand_it
+                    break
         for k in ("ced_mm", "cel_mm", "shank_d_mm", "oal_mm", "family_code"):
             v = getattr(it0, k, None)
             if v is not None and it0.field_sources.get(k) == "explicit":
@@ -3202,6 +3360,272 @@ class CoreEngine:
             erp_ms,
         )
 
+    def _handle_mixed_confirmed_and_addon_turn(
+        self,
+        *,
+        message: str,
+        matched_disp: List[DisplayedProduct],
+        guarded_out: ReaderOutput,
+        state: SessionState,
+        already_confirmed: Dict[str, Any],
+        secondary_answers: List[str],
+    ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
+        """
+        Cart Completeness Invariant (v1.4.6 Root 2):
+        When a customer confirms a previously displayed bit AND adds new tool-holding / accessory item(s)
+        in the same turn (e.g. "هاخد 2 من كعب 6 سلاح 28 وزودلي معاهم كولت 6 ملي وصامولة ER20" or
+        "هاخد سلاح 32 و ابعتلي 2 منها وكولت ER25 يركب عليها"):
+        1. Preserve the confirmed displayed bit(s) with exact line total (or explicit disambiguation when 2+ match).
+        2. Infer collet bore from the confirmed bit's shank_d_mm when omitted ("يركب عليها").
+        3. Resolve EVERY newly added item via live ERPNext so zero items are silently dropped.
+        4. Never jump to quotation_collect_customer_info while any item is ambiguous or unresolved.
+        """
+        disp_fams = {str(p.family_code or "").upper() for p in matched_disp if p.family_code}
+        confirmed_shank = matched_disp[0].specs.get("shank_d_mm") if matched_disp else None
+        det_er = _extract_er_series(message)
+        det_th_fams = _detect_all_tool_holding_families(message)
+
+        # Extract newly added specs (tool-holding items or families incompatible with matched_disp)
+        addon_specs: List[RequestedItemSpec] = []
+        seen_addon_fams: Set[str] = set()
+        for it in guarded_out.items:
+            fam_u = str(it.family_code or "").upper()
+            if not fam_u:
+                continue
+            is_new_th = fam_u in TOOL_HOLDING_FAMILIES and not (disp_fams & TOOL_HOLDING_FAMILIES)
+            is_other_new = (
+                bool(disp_fams)
+                and fam_u not in disp_fams
+                and not any(fam_u in FAMILY_COMPATIBILITY.get(df, {df}) for df in disp_fams)
+            )
+            if is_new_th or is_other_new:
+                spec_copy = it.model_copy(deep=True)
+                if fam_u in TOOL_HOLDING_FAMILIES and det_er and not spec_copy.er_series:
+                    spec_copy.set_with_provenance("er_series", det_er, "explicit")
+                if fam_u == "NUT":
+                    spec_copy.ced_mm = None
+                    spec_copy.shank_d_mm = None
+                addon_specs.append(spec_copy)
+                seen_addon_fams.add(fam_u)
+
+        # Guarantee zero dropped tool-holding items mentioned in customer text
+        for th_f in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER"):
+            if th_f in det_th_fams and th_f not in seen_addon_fams:
+                bore = _extract_collet_bore_from_text(message) if th_f == "COLLET" else None
+                fs: Dict[str, str] = {"family_code": "explicit"}
+                if det_er:
+                    fs["er_series"] = "explicit"
+                if bore is not None:
+                    fs["shank_d_mm"] = "explicit"
+                addon_specs.append(
+                    RequestedItemSpec(
+                        family_code=th_f,
+                        er_series=det_er,
+                        shank_d_mm=bore,
+                        field_sources=fs,  # type: ignore[arg-type]
+                    )
+                )
+                seen_addon_fams.add(th_f)
+
+        # Infer collet bore from confirmed bit's shank_d_mm when customer omits bore (e.g., "كولت ER25 يركب عليها")
+        inferred_collet_bore_mm: Optional[float] = None
+        for sp in addon_specs:
+            if str(sp.family_code or "").upper() == "COLLET":
+                if sp.shank_d_mm is None and sp.ced_mm is not None:
+                    sp.shank_d_mm = sp.ced_mm
+                    sp.field_sources["shank_d_mm"] = sp.field_sources.pop("ced_mm", "explicit")
+                    sp.ced_mm = None
+                if sp.shank_d_mm is None and confirmed_shank is not None:
+                    sp.set_with_provenance("shank_d_mm", float(confirmed_shank), "inferred")
+                    inferred_collet_bore_mm = float(confirmed_shank)
+
+        # Separate ready add-ons vs collet add-ons missing ER series
+        searchable_addons: List[RequestedItemSpec] = []
+        clarify_missing_er_addons: List[Dict[str, Any]] = []
+        for sp in addon_specs:
+            fam_u = str(sp.family_code or "").upper()
+            if fam_u in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER") and not sp.er_series:
+                clarify_missing_er_addons.append(
+                    {
+                        "family_code": fam_u,
+                        "shank_d_mm": sp.shank_d_mm,
+                        "status": "needs_er_series",
+                        "note_ar": f"محتاج نعرف مقاس الـ ER (ER16 / ER20 / ER25 / ER32) عشان نحدد سعر {FAMILY_SHORT_AR.get(fam_u, fam_u)} بالظبط.",
+                    }
+                )
+            else:
+                searchable_addons.append(sp)
+
+        addon_groups: List[ItemMatchGroup] = []
+        erp_ms = 0.0
+        if searchable_addons:
+            addon_groups, erp_error, erp_ms = self.match_specs_with_live_erp(
+                searchable_addons, is_direct_exact_ask=True
+            )
+            if erp_error:
+                return (
+                    DialogDecision(
+                        action="infra_error",
+                        dialog_rule_fired="erp_error_honest_fallback",
+                        fast_path=True,
+                        fast_path_bubbles=[
+                            "معلش يا هندسة سيستم الأسعار والمخزن فيه بطء مؤقت دلوقتي، جرب تبعتلي تاني بعد لحظة وهأكدلك السعر والمتاح فوراً."
+                        ],
+                        error_message_ar=erp_error,
+                    ),
+                    addon_groups,
+                    erp_error,
+                    erp_ms,
+                )
+
+        addon_grouped, addon_displayed, addon_prices, addon_skus, addon_stocks = (
+            group_candidates(addon_groups) if addon_groups else ([], [], [], [], [])
+        )
+
+        # Build verified GroupedVariantLine for the confirmed displayed bit(s)
+        cat_by_sku = load_catalog_by_sku()
+        confirmed_qty = guarded_out.quantity
+        if confirmed_qty is None:
+            for it in guarded_out.items:
+                if str(it.family_code or "").upper() not in TOOL_HOLDING_FAMILIES and it.quantity:
+                    confirmed_qty = it.quantity
+                    break
+
+        v_prices: List[float] = list(addon_prices)
+        v_skus: List[str] = list(addon_skus)
+        r_stocks: List[float] = list(addon_stocks)
+        confirmed_variants_rows: List[Dict[str, Any]] = []
+        for idx, p in enumerate(matched_disp[:4], 1):
+            cat = cat_by_sku.get(str(p.sku or "").strip().upper()) or {}
+            src_type = str(cat.get("source_type") or "").strip().lower()
+            src_ar = "تصنيع الرواد" if src_type == "manufactured" else ("مستوردة" if src_type == "purchased" else "")
+            alloy = str(cat.get("alloy_brand") or "").strip()
+            v_note_parts = [x for x in (alloy, src_ar) if x]
+            row_d: Dict[str, Any] = {
+                "position": idx,
+                "sku": p.sku,
+                "cel_mm": p.specs.get("cel_mm"),
+                "oal_mm": p.specs.get("oal_mm") or cat.get("oal_mm"),
+                "price_egp": p.price_egp,
+                "available_qty": p.available_qty,
+            }
+            if v_note_parts and len(matched_disp) >= 2:
+                row_d["variant_note"] = " — ".join(v_note_parts)
+            if confirmed_qty and p.price_egp is not None:
+                lt = round(confirmed_qty * p.price_egp, 2)
+                row_d["requested_qty"] = confirmed_qty
+                row_d["line_total_egp"] = lt
+                v_prices.append(lt)
+            if p.price_egp is not None:
+                v_prices.append(p.price_egp)
+            v_skus.append(p.sku)
+            r_stocks.append(p.available_qty)
+            confirmed_variants_rows.append(row_d)
+
+        p0 = matched_disp[0]
+        bit_label_parts = [p0.family_name_ar]
+        if p0.specs.get("ced_mm") is not None:
+            bit_label_parts.append(f"{_fmt_num(p0.specs.get('ced_mm'))} مم")
+        if p0.specs.get("shank_d_mm") is not None:
+            bit_label_parts.append(f"كعب {_fmt_num(p0.specs.get('shank_d_mm'))}")
+        confirmed_group_line = GroupedVariantLine(
+            group_label_ar=" ".join(bit_label_parts),
+            family_code=p0.family_code,
+            material_code=p0.material_code,
+            ced_mm=p0.specs.get("ced_mm"),
+            shank_d_mm=p0.specs.get("shank_d_mm"),
+            flutes=p0.specs.get("flutes"),
+            variants=confirmed_variants_rows,
+            stock_shortfall=bool(confirmed_qty and 0 < p0.available_qty < confirmed_qty and len(matched_disp) == 1),
+        )
+
+        # Collect OOS / unavailable status for any unresolved add-ons
+        oos_details: List[Dict[str, Any]] = []
+        exact_spec_unavailable: List[Dict[str, Any]] = []
+        for g in addon_groups:
+            if g.exact_out_of_stock or g.out_of_stock:
+                oos_details.append(
+                    {
+                        "requested": g.requested.model_dump(exclude_none=True),
+                        "out_of_stock_family": g.requested.family_code,
+                        "has_same_app_alternatives": bool(g.alternatives),
+                    }
+                )
+            if g.requested.er_series:
+                req_er = str(g.requested.er_series).upper()
+                if not any(str(c.er_series or "").upper() == req_er for c in g.candidates):
+                    exact_spec_unavailable.append(
+                        {
+                            "field": "er_series",
+                            "requested_value": req_er,
+                            "family_code": g.requested.family_code,
+                            "message_ar": f"مقاس {req_er} غير متاح حالياً في المخزن.",
+                        }
+                    )
+
+        # Preserve state.displayed_products with matched_disp FIRST (so next-turn "ايه الفرق بينهم"
+        # compares the exact 2 cutting-bit variants!) followed by newly matched add-on items.
+        combined_displayed: List[DisplayedProduct] = []
+        pos_i = 1
+        for p in matched_disp[:4]:
+            pc = p.model_copy(deep=True)
+            pc.position = pos_i
+            combined_displayed.append(pc)
+            pos_i += 1
+        for ap in addon_displayed:
+            apc = ap.model_copy(deep=True)
+            apc.position = pos_i
+            combined_displayed.append(apc)
+            pos_i += 1
+        state.displayed_products = combined_displayed
+        if len(matched_disp) == 1:
+            state.last_resolved_product = combined_displayed[0]
+            if confirmed_qty:
+                state.last_confirmed_qty = confirmed_qty
+
+        needs_bit_choice = len(matched_disp) >= 2
+        cart_status_summary = {
+            "confirmed_bit": {
+                "needs_disambiguation": needs_bit_choice,
+                "requested_qty": confirmed_qty,
+                "items": _enrich_displayed_summary_for_qa(matched_disp[:4]),
+            },
+            "inferred_collet_bore_mm": inferred_collet_bore_mm,
+            "resolved_addons_count": len(addon_grouped),
+            "unresolved_addons_missing_er": clarify_missing_er_addons,
+            "out_of_stock_addons": oos_details,
+            "instructions_ar": (
+                "اعرض حالة كل صنف طلبه العميل بوضوح واختصار (بدون إسقاط أي صنف!): "
+                "أولاً البنطة المختارة بالكمية والسعر (ولو فيها نسختين بسعرين مختلفين وضّح السعرين واسأل أنهي نسخة)، "
+                "وبعدها كل إضافة جديدة (الكولت بمقاسه المطابق لكعب البنطة / الصامولة) بسعرها الحي من البيانات. "
+                "اختم بسؤال واحد قصير لتأكيد النسخ المطلوبة قبل تجهيز عرض السعر (لا تطلب بيانات عرض السعر طالما فيه اختيار مفتوح)."
+            ),
+        }
+
+        all_grouped = [confirmed_group_line] + addon_grouped
+        return (
+            DialogDecision(
+                action="show_products",
+                dialog_rule_fired="mixed_confirmed_and_addon_writer",
+                fast_path=False,
+                grouped_variants=all_grouped,
+                resolved_products=matched_disp,
+                out_of_stock_details=oos_details,
+                exact_spec_unavailable=exact_spec_unavailable,
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                recommended_stocks=r_stocks,
+                already_confirmed_specs=already_confirmed,
+                active_skill="collets_and_nuts",
+                followup_context=cart_status_summary,
+                secondary_answers_ar=secondary_answers,
+                requested_qty=confirmed_qty,
+            ),
+            addon_groups,
+            None,
+            erp_ms,
+        )
+
     def build_dialog_decision(
         self,
         message: str,
@@ -3644,12 +4068,22 @@ class CoreEngine:
             or guarded_out.referenced_displayed_positions
             or guarded_out.referenced_attributes
             or precedence.is_comparison_question
+            or precedence.has_new_addon_items
         ):
             matched_disp, is_ambig_qty = resolve_displayed_references(
                 guarded_out, state.displayed_products
             )
-            if precedence.is_comparison_question and not matched_disp:
-                matched_disp = list(state.displayed_products[:4])
+            if precedence.is_comparison_question:
+                # Prioritize comparing 2+ variants of the same family/dimensions (e.g. 850 vs 990 EGP)
+                if not matched_disp or len(matched_disp) == 1:
+                    non_th_disp = [
+                        p for p in state.displayed_products
+                        if str(p.family_code or "").upper() not in TOOL_HOLDING_FAMILIES
+                    ]
+                    if len(non_th_disp) >= 2:
+                        matched_disp = non_th_disp[:4]
+                    else:
+                        matched_disp = list(state.displayed_products[:4])
                 is_ambig_qty = False
             if is_ambig_qty and precedence.allow_displayed_ref_fast_path:
                 return (
@@ -3667,6 +4101,17 @@ class CoreEngine:
                     0.0,
                 )
             if matched_disp:
+                # Cart Completeness: confirming a displayed bit + adding new item(s) (e.g. collet/nut)
+                # -> Preserve the confirmed bit AND resolve every newly added item via live ERPNext!
+                if precedence.has_new_addon_items and not precedence.is_comparison_question:
+                    return self._handle_mixed_confirmed_and_addon_turn(
+                        message=message,
+                        matched_disp=matched_disp,
+                        guarded_out=guarded_out,
+                        state=state,
+                        already_confirmed=already_confirmed,
+                        secondary_answers=secondary_answers,
+                    )
                 # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم") or natural objections
                 # ("ليه اول واحدة غالية كدا") into rigid price/selection Fast-Path — even if Reader carried
                 # over context quantity from an earlier turn!
@@ -4046,6 +4491,55 @@ class CoreEngine:
                         flutes=already_confirmed.get("flutes"),
                     )
                 ]
+
+        # 10b. Multi-Bore Collet Missing ER Series (WA_R01):
+        # When customer requests 2+ distinct collet bore sizes (e.g. 12, 10, 6, 8 mm) with NO ER series
+        # specified (and none in session), ask for their ER series (ER16/ER20/ER25/ER32) first instead of
+        # dumping 12+ prices across every ER series!
+        all_items_collet_no_er = bool(guarded_out.items) and all(
+            str(it.family_code or "").upper() == "COLLET" and not it.er_series
+            for it in guarded_out.items
+        )
+        distinct_collet_bores = sorted(
+            {
+                round(float(it.shank_d_mm if it.shank_d_mm is not None else it.ced_mm), 3)
+                for it in guarded_out.items
+                if str(it.family_code or "").upper() == "COLLET"
+                and (it.shank_d_mm is not None or it.ced_mm is not None)
+            }
+        )
+        if all_items_collet_no_er and len(distinct_collet_bores) >= 2 and not (
+            state.confirmed_specs and state.confirmed_specs.er_series
+        ):
+            state.pending_question_fields = ["er_series"]
+            state.pending_spec_field = None
+            bores_str = "، ".join(f"{_fmt_num(b)} مم" for b in distinct_collet_bores)
+            return (
+                DialogDecision(
+                    action="ask_missing_specs",
+                    dialog_rule_fired="multi_bore_collet_missing_er_writer",
+                    fast_path=False,
+                    grouped_variants=[],
+                    missing_fields=["er_series"],
+                    already_confirmed_specs=already_confirmed,
+                    active_skill="collets_and_nuts",
+                    followup_context={
+                        "no_product_dump": True,
+                        "requested_collet_bores_mm": distinct_collet_bores,
+                        "requested_qty": guarded_out.quantity,
+                        "ask_er_series_ar": (
+                            f"العميل طلب كولتات بمقاسات ({bores_str}) بدون تحديد مقاس الـ ER. "
+                            "اسأله الأول في سؤال واحد قصير عن رقم الـ ER المحفور على صامولة السبندل (ER16 / ER20 / ER25 / ER32) "
+                            "عشان تبعتله الأسعار الصح لكل مقاس بدل سرد كل سلاسل الـ ER."
+                        ),
+                    },
+                    secondary_answers_ar=secondary_answers,
+                    requested_qty=guarded_out.quantity,
+                ),
+                [],
+                None,
+                0.0,
+            )
 
         # 11. Product Search + Live ERPNext Enrichment
         if not guarded_out.items:
