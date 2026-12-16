@@ -1,38 +1,30 @@
-# CNC Leaders Sales Agent — Backlog (Post-`v1.3`)
+# CNC Leaders Sales Agent — Backlog (Post-`v1.4.5`)
 
 ## Release Discipline
-- Current stable baseline: `v1.3` on `main` (`v1.2.2` frozen as reference tag only).
-- No micro-patch chains (`v1.3.1` / `v1.3.2`). Batch P1 items into one clean `candidate/v1.4`.
+- Current stable baseline: `v1.4.5` on `main` (`v1.2.2`, `v1.3`, `v1.4.1`–`v1.4.5` tagged).
+- No micro-patch chains. Batch root-cause fixes cleanly into `candidate/v1.4.6` / `candidate/v1.4.7`.
 - Rule of subtraction: if a change degrades latency, formatting, or consistency, drop it instead of patching on top.
 
-## P1 — High Priority (Direct Sales & Conversational Quality)
-1. **Explicit recommendation requests (`رشحلي` / `شوفلي`) & single-option `browse_escape`:**
-   - *Evidence:* `wa_sisyv34` T4, `wa_etc94fs` T3, `wa_i6n1zy6` T3.
-   - *Fix:* When the customer explicitly asks for a recommendation or only ONE diameter/option covers the known depth, display/recommend the matching in-stock products directly instead of asking `"محتاج أنهي قطر فيهم؟"`.
-2. **Sales-engineer quality on price objections (`"ليه أول واحدة غالية كدا"`):**
-   - *Evidence:* `wa_i6n1zy6` T5–T6 (dodged to smaller sizes on T5, hedged with `"غالبًا عشان استهلاك خامة أكتر"` on T6).
-   - *Fix:* Answer price objections confidently without hedging (`"غالبًا"`) or dodging — tie the price directly to machining value (rigidity at deep cut, lower vibration/breakage risk, longer tool life, solid carbide size).
-
-## P2 — Medium Priority (Context & Flow Polish)
-1. **Stop re-asking confirmed `workpiece` in `product_followup` Q&A:**
-   - *Evidence:* `wa_uksclge` T3–T4 asked `"هتستخدمها على خشب طبيعي؟"` after Turn 1 already confirmed natural wood.
-   - *Fix:* Pass confirmed `workpiece` explicitly in the Q&A Writer context so already-known material is never re-asked.
-2. **`PROFILE` / door & window carving intake:**
-   - *Evidence:* `wa_2aokmim` T5 routed to generic size confirmation.
-   - *Fix:* Briefly distinguish edge profiling / V-grooving / 3D carving and ask for a shape photo + shank/thickness before pricing.
-3. **Multi-diameter closing question:**
-   - *Evidence:* `wa_2aokmim` T6 requested `3, 4, 6 mm` together; closing asked `"محتاج أنهي واحدة فيهم؟"`.
-   - *Fix:* Ask for quantity per requested diameter when multiple sizes are requested in one turn.
+## P2 — Open Polish Items (Carried from Earlier Releases)
+- **Multi-diameter closing question:** When multiple sizes are requested in one turn (`3, 4, 6 mm`), ask for quantity per requested diameter instead of `"محتاج أنهي واحدة فيهم؟"`.
 
 ## P3 — Future Features
-- **Remaining `company_facts.yaml` services:** Custom manufacturing, bit shortening, and PDF catalog delivery.
-- **Stock-aware cross-sell:** Recommend `0.008` collets with carbide bits, `ALV` with `ALEM`, plus `TCT 12.7` comparison and `220V` warning.
+- **PDF catalog delivery:** Direct catalog PDF sharing workflow (`company_facts.yaml` `catalog_pdf`).
+- **Stock-aware cross-sell:** Stock-checked cross-sell for `ALV` with `ALEM` and `TCT 12.7` comparison.
 - **Arabic typo tolerance on explicit SKU Fast-Path:** Tolerate typos like `"كود النطة"` alongside `"كود البنطة"` / `"الكود"` / `"sku"`.
 - **Dedicated `technical_question` intent & acronym cleanup:** Consider dedicated intent if needed later; keep plain Egyptian Arabic (`القطر` instead of `CED`).
 
 ## Resolved in `v1.2`–`v1.3`
 - [x] **Diameter & shank listing on browse/repeat (`"عندك أقطار إيه"`):** Handled deterministically via depth-aware `browse_escape_or_anti_repeat_fast_path`.
+- [x] **Stop re-asking confirmed `workpiece` in `product_followup` Q&A:** Confirmed `workpiece` passed explicitly to Q&A Writer context.
 
+## Resolved in `v1.4.1`–`v1.4.5`
+- [x] **Explicit recommendation requests (`رشحلي` / `شوفلي`) & single-option `browse_escape` (`v1.4.1`):** Direct product display/recommendation without unnecessary diameter re-ask.
+- [x] **Sales-engineer quality on price objections (`v1.4.1`):** On-demand `sales_and_objections` skill with confident value framing.
+- [x] **Collets & `0.008` precision guidance + deterministic `er_series` routing (`v1.4.2`):** On-demand `collets_and_nuts` skill.
+- [x] **Workshop services — custom manufacturing & bit shortening (`v1.4.3`):** On-demand `workshop_services` skill & compound service routing.
+- [x] **Deep troubleshooting & `220V` TCT braze-failure warning (`v1.4.4`):** On-demand `troubleshooting_deep` skill.
+- [x] **Basic `PROFILE` / door & window carving intake + visual index (`v1.4.5`):** On-demand `profile_bits` skill and dual drawing + ERP photo attachments.
 
 ## v1.4.5 Real-WA Replay Findings
 - **[P1] `WA_R15`:** `"في سن بنط حضرتك"` hijacked by `chitchat_greeting_fast_path` instead of routing to `company_resharpening_fast_path`.
