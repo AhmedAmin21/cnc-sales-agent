@@ -1,24 +1,24 @@
-# CNC Leaders Sales Agent — Backlog (Post-`v1.4.5`)
+# CNC Leaders Sales Agent — Backlog (Post-`v1.4.7`)
 
 ## Release Discipline
-- Current stable baseline: `v1.4.5` on `main` (`v1.2.2`, `v1.3`, `v1.4.1`–`v1.4.5` tagged).
-- No micro-patch chains. Batch root-cause fixes cleanly into `candidate/v1.4.6` / `candidate/v1.4.7`.
+- Current stable baseline: `v1.4.7` on `main` (`v1.2.2`, `v1.3`, `v1.4.1`–`v1.4.7` tagged).
+- No micro-patch chains. Batch root-cause fixes cleanly into the next minor release.
 - Rule of subtraction: if a change degrades latency, formatting, or consistency, drop it instead of patching on top.
 
-## P2 — Open Polish Items (Carried from Earlier Releases)
+## P2 — Open Polish Items (Deferred Post-Pilot)
+- **Multi-size profile bits (`WA_R17`):** Multi-size profile bit ask (`مقاس 20 ومقاس 16`) currently routes to `smart_grouped_products` instead of `profile_bits` skill + dual drawing/ERP image attachments.
+- **Direct `رشحلي` / single-option `browse_escape` polish:** Further unify direct recommendation edge cases when depth is stated without diameter.
 - **Multi-diameter closing question:** When multiple sizes are requested in one turn (`3, 4, 6 mm`), ask for quantity per requested diameter instead of `"محتاج أنهي واحدة فيهم؟"`.
 
-## P3 — Future Features
+## P3 — Future Features (Post-Pilot)
+- **Diameter-free length price comparison (`WA_R05`):** Answer unanchored flute-length price comparisons (`22 vs 17`) without triggering a generic catalog search.
 - **PDF catalog delivery:** Direct catalog PDF sharing workflow (`company_facts.yaml` `catalog_pdf`).
 - **Stock-aware cross-sell:** Stock-checked cross-sell for `ALV` with `ALEM` and `TCT 12.7` comparison.
 - **Arabic typo tolerance on explicit SKU Fast-Path:** Tolerate typos like `"كود النطة"` alongside `"كود البنطة"` / `"الكود"` / `"sku"`.
 - **Dedicated `technical_question` intent & acronym cleanup:** Consider dedicated intent if needed later; keep plain Egyptian Arabic (`القطر` instead of `CED`).
 
-## Resolved in `v1.2`–`v1.3`
+## Resolved in `v1.2`–`v1.4.5`
 - [x] **Diameter & shank listing on browse/repeat (`"عندك أقطار إيه"`):** Handled deterministically via depth-aware `browse_escape_or_anti_repeat_fast_path`.
-- [x] **Stop re-asking confirmed `workpiece` in `product_followup` Q&A:** Confirmed `workpiece` passed explicitly to Q&A Writer context.
-
-## Resolved in `v1.4.1`–`v1.4.5`
 - [x] **Explicit recommendation requests (`رشحلي` / `شوفلي`) & single-option `browse_escape` (`v1.4.1`):** Direct product display/recommendation without unnecessary diameter re-ask.
 - [x] **Sales-engineer quality on price objections (`v1.4.1`):** On-demand `sales_and_objections` skill with confident value framing.
 - [x] **Collets & `0.008` precision guidance + deterministic `er_series` routing (`v1.4.2`):** On-demand `collets_and_nuts` skill.
@@ -26,21 +26,19 @@
 - [x] **Deep troubleshooting & `220V` TCT braze-failure warning (`v1.4.4`):** On-demand `troubleshooting_deep` skill.
 - [x] **Basic `PROFILE` / door & window carving intake + visual index (`v1.4.5`):** On-demand `profile_bits` skill and dual drawing + ERP photo attachments.
 
-## v1.4.5 Real-WA Replay Findings
-- **[P1] `WA_R15`:** `"في سن بنط حضرتك"` hijacked by `chitchat_greeting_fast_path` instead of routing to `company_resharpening_fast_path`.
-- **[P1] `WA_R13` T2:** Collet shorthand `"12 /32"` misparsed as ambiguous (`ER12 vs ER32`) instead of bore `12 mm` + `ER32`.
-- **[P2] `WA_R01`:** Multi-bore collet request missing `ER` dumps all ER series instead of asking `ER` first.
-- **[P2] `WA_R17`:** Multi-size profile bit ask (`مقاس 20 ومقاس 16`) skips `profile_bits` skill and dual image attachments.
-- **[P3] `WA_R05`:** Diameter-free length price comparison (`22 vs 17`) triggers generic catalog search.
-
-## v1.4.5 Manual Testing Findings (Ahmed)
-- **[P0] Multi-item add-on hijack (`wa_op57h8m` T4, `wa_v6m3bg5` T4):** `displayed_reference_resolved_fast_path` drops newly added collet/nut when customer confirms a bit + adds tool-holding in the same turn.
-- **[P0] Collet+Nut mixed override & quotation hijack (`wa_op57h8m` T4–T5):** Deterministic `NUT` override overwrote collet items in mixed collet+nut turn, and follow-up `"عندك كولت 6 ملي وصامولة er20"` was misclassified as `quotation_request`.
-- **[P0] Comparison repeat loop (`wa_v6m3bg5` T5):** `"ايه الفرق بينهم"` between two displayed prices (`850` vs `990`) hijacked by `displayed_reference_resolved_fast_path` repeating the same 2 lines instead of explaining the difference.
-- **[P1] Out-of-scope stone/marble/granite dry cutting (`wa_zvt7qya` T1):** `existence_check_brief_confirmation` returned wood/metal drill diameters (`1.5–4 mm`) instead of stating stone/marble dry-drilling bits aren't supported.
-- **[P1] Broad profile browse hijack (`wa_o1mrkf0` T1):** Multi-item `PROFILE`+`BB` browse hit `browse_escape_or_anti_repeat_fast_path` and dumped cutting-bit diameters (`1.5 mm` etc.) instead of `profile_broad_clarify_writer`.
-- **[P1] Missing `SPANNER` in mixed turn + vague multi-price output (`wa_qq1zi90` T1):** Reader dropped `"مفتاح ربط للصامولة"`, and 4 prices (`370/575/500/420`) were listed as `"حسب النسخة"` without specifying shank/brand/length differences.
-- **[P1] Acrylic `4 mm` search & board-thickness misparse (`wa_e1ggwjy` T1):** Reader restricted to `ALEM` only (missing available `FEM` 1-flute `4 mm` at `345 EGP`) and parsed board thickness `8 mm` as `cel_mm=8.0`.
-- **[P2] Price-objection cheaper-alternative check (`wa_op57h8m` T3):** Replied empathetically on carbide value but didn't check/state whether a cheaper tier (e.g., TCT/economy) exists.
-- **[P2] Acrylic melting Q&A routing (`wa_e1ggwjy` T4):** `"لو الأكريليك بيسيح أظبط السرعة إزاي"` classified as `company_info` and re-ran ERP product display instead of pure troubleshooting Q&A.
-- **[P2] Cladding `90°` non-sharp tip confirmation (`wa_y56tliz` T1):** Listed cladding V-bits without explicitly confirming the flat/non-sharp bottom tip requirement so aluminum doesn't crack.
+## Resolved in `v1.4.6`–`v1.4.7`
+- [x] **Multi-item add-on hijack (`wa_op57h8m` T4, `wa_v6m3bg5` T4, `v1.4.6`):** Unified Fast-Path Precedence Guard + `_handle_mixed_confirmed_and_addon_turn` preserves confirmed bit AND resolves added collet/nut items.
+- [x] **Collet+Nut mixed override & quotation hijack (`wa_op57h8m` T4–T5, `v1.4.6`):** Mixed `COLLET` + `NUT` integrity guard and quotation hijack block.
+- [x] **Comparison repeat loop (`wa_v6m3bg5` T5, `v1.4.6`):** `displayed_reference_qa_writer` explains real catalog differences (`alloy_brand`, `price_tier`, `source_type`) without repeating the list.
+- [x] **Broad profile browse hijack (`wa_o1mrkf0` T1, `v1.4.6`):** Multi-item `PROFILE`+`BB` browse routes to `profile_broad_clarify_writer` instead of cutting-bit `browse_escape`.
+- [x] **Resharpening `chitchat` hijack (`WA_R15`, `v1.4.6`):** `"في سن بنط حضرتك"` routes to `company_resharpening_fast_path`.
+- [x] **Multi-bore collet missing `ER` (`WA_R01`, `v1.4.6`):** Asks `ER` series first with `collets_and_nuts` skill instead of dumping all ER series.
+- [x] **Collet shorthand `12 /32` (`WA_R13` T2, `v1.4.7`):** Deterministic `12 /32` -> `ER32` bore `12 mm` resolution with `V45/15` negative guard.
+- [x] **Mixed `SPANNER` extraction (`wa_qq1zi90` T1, `v1.4.7`):** Guarantees live `SPANNER` lookup alongside cutting bits without spurious `NUT` leakage.
+- [x] **Marble/granite dry-cutting guard (`wa_zvt7qya` T1, `v1.4.7`):** Blocks drill dump on dry stone asks and states 100% continuous water cooling requirement while keeping wet `M&G_TOOL` search intact.
+- [x] **Cladding `90°` `T2` flat-tip confirmation (`wa_y56tliz` T1, `v1.4.7`):** Prioritizes `ALV` over sharp wood `V` bits and confirms the `2 mm` flat tip (`T2`).
+- [x] **Confirmed `workpiece` in `product_followup` Q&A (`v1.4.7`):** Passes `confirmed_workpiece` explicitly to Q&A Writer context so material is never re-asked.
+- [x] **Acrylic `4 mm` `FEM-1F` search & board-thickness separation (`wa_e1ggwjy` T1, `v1.4.7`):** Separates `board_thickness_mm` from `cel_mm` and includes 1-flute solid carbide `FEM` for acrylic while keeping aluminum `ALEM` untouched.
+- [x] **Compact variant differentiators (`wa_qq1zi90` T1, `v1.4.7`):** Populates concise `differentiator_ar` (`<= 25` chars) only when same `(ced_mm, cel_mm)` variants differ in price.
+- [x] **Price-objection cheaper-tier ERP check (`wa_op57h8m` T2–T3, `v1.4.7`):** Runs one live ERP check for lower-tier alternatives (`cheaper_alternatives` / `cheaper_tier_available=False`) with zero hedging.
+- [x] **Acrylic melting Q&A route (`wa_e1ggwjy` T2/T4, `v1.4.7`):** Routes non-emergency `بيسيح`/`سيحان` questions (strictly after `safety_stop_immediate_fast_path`) to `troubleshooting_deep` without re-running ERP display.

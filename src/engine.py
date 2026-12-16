@@ -191,7 +191,7 @@ WORKSHOP_SHIPPING_NUANCE_RE = re.compile(
 )
 SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
-STONE_WORKPIECES = {"marble_granite"}
+STONE_WORKPIECES = {"marble_granite", "stone"}
 
 PRE_READER_SAFETY_TRIGGERS = (
     "ولعت",
@@ -775,13 +775,188 @@ def _detect_all_tool_holding_families(text: str) -> Set[str]:
         fams.add("EXT_HOLDER")
     if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "مفتاح ربط", "spanner")):
         fams.add("SPANNER")
-    # Strip spanner phrase before checking صامولة so "مفتاح صامولة" alone doesn't falsely add NUT unless صامولة appears separately
-    norm_no_spanner = re.sub(r"مفتاح\s+(?:ربط\s+(?:لـ?)?(?:ال)?|لـ?)?صامول[ةه]", " ", norm)
+    # Strip spanner phrase before checking صامولة so "مفتاح صامولة" / "مفتاح ربط للصامولة" doesn't falsely add NUT
+    norm_no_spanner = re.sub(r"مفتاح\s+(?:ربط\s+)?(?:لل|لـ?ال|لـ?|ال)?صامول[ةه]", " ", norm)
     if any(w in norm_no_spanner for w in ("صامولة", "صاموله", "صواميل", "nut")):
         fams.add("NUT")
-    if "كولت" in norm or "collet" in norm:
+    if any(w in norm for w in ("كولت", "كوليت", "كواليت", "collet")):
         fams.add("COLLET")
     return fams
+
+
+COLLET_SLASH_SHORTHAND_RE = re.compile(
+    r"(?<!\d)(\d+(?:\.\d+)?)\s*/\s*(11|16|20|25|32)(?!\d)"
+)
+MARBLE_STONE_KEYWORDS = ("رخام", "جرانيت", "جرانيد", "marble", "granite")
+DRY_CUTTING_KEYWORDS = (
+    "ناشف",
+    "على الناشف",
+    "علي الناشف",
+    "بدون مية",
+    "بدون ميه",
+    "بدون ماء",
+    "من غير مية",
+    "من غير ميه",
+    "من غير ماء",
+    "معندهاش حوض مية",
+    "معندهاش حوض ميه",
+    "مفيش حوض مية",
+    "مفيش حوض ميه",
+    "مافيش حوض مية",
+    "مافيش مية",
+    "مفيش مية",
+    "مفيش ميه",
+    "بدون تبريد مية",
+    "بدون تبريد ميه",
+    "dry",
+)
+CLADDING_BEND_90_CUES = (
+    "90",
+    "ثني",
+    "تني",
+    "اتني",
+    "أتني",
+    "زاوية قايمة",
+    "زاويه قايمه",
+    "زاوية قائمة",
+    "قائمة",
+    "قايمة",
+    "تفريز كلادينج",
+    "ميشقش",
+    "ما يشقش",
+    "متشقش",
+)
+
+
+def _extract_collet_slash_shorthand(text: str) -> Optional[Tuple[float, str]]:
+    """
+    Parse Egyptian workshop collet shorthand like 'كولت مقاس 12 /32', 'كولت 6/20', 'كولت 8/25'
+    into (bore_mm, 'ER<series>').
+    Negative guard: ONLY fires when the message explicitly contains كولت/كوليت/كواليت/صامولة.
+    Never fires on cutting-bit notations like V45/15 or ALV90/16.
+    """
+    norm = normalize_digits(text or "").lower()
+    if not any(w in norm for w in ("كولت", "كوليت", "كواليت", "صامولة", "صاموله")):
+        return None
+    m = COLLET_SLASH_SHORTHAND_RE.search(norm)
+    if not m:
+        return None
+    bore = float(m.group(1))
+    er_num = m.group(2)
+    if not (0.5 <= bore <= 25.0):
+        return None
+    return bore, f"ER{er_num}"
+
+
+def _is_marble_dry_cutting_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+    confirmed: Dict[str, Any],
+) -> bool:
+    """
+    True ONLY when customer asks for marble/granite/stone cutting/drilling AND explicitly states dry operation
+    (no water tank / ناشف / بدون مية). Wet marble/granite asks and dry plastic ('بلاستيك ناشف') return False.
+    """
+    norm = normalize_digits(message or "").lower()
+    has_stone_text = any(w in norm for w in MARBLE_STONE_KEYWORDS)
+    has_stone_spec = bool(
+        str(confirmed.get("workpiece") or "").lower() in STONE_WORKPIECES
+        or any(
+            str(it.workpiece or "").lower() in STONE_WORKPIECES
+            or str(it.family_code or "").upper() == "M&G_TOOL"
+            for it in items
+        )
+    )
+    if not (has_stone_text or has_stone_spec):
+        return False
+    return any(w in norm for w in DRY_CUTTING_KEYWORDS)
+
+
+def _is_cladding_90_bending_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+) -> bool:
+    """True when customer asks for cladding 90° bending/grooving (ALV flat-tip T2 bit)."""
+    norm = normalize_digits(message or "").lower()
+    has_cladding = ("كلادينج" in norm) or ("cladding" in norm) or any(
+        str(it.workpiece or "").lower() == "cladding" for it in items
+    )
+    if not has_cladding:
+        return False
+    return any(c in norm for c in CLADDING_BEND_90_CUES) or any(
+        str(it.family_code or "").upper() == "ALV" for it in items
+    )
+
+
+WORKPIECE_THICKNESS_RE = re.compile(
+    r"(?:أكريليك|اكريليك|أكرليك|اكرليك|أكريلك|اكريلك|بلاستيك|بلاستك|كلادينج|ألومنيوم|الومنيوم|المونيوم|mdf|كونتر|كنتر|خشب(?:\s+طبيعي)?)\s*(?:سمك\s*)?(\d+(?:\.\d+)?)\s*(?:مم|ملي|مل|ملم|mm)",
+    re.IGNORECASE,
+)
+SHANK_OR_CHOICE_RE = re.compile(
+    r"كعب\s*(\d+(?:\.\d+)?)\s*(?:أو|او|or|/)\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+PRICE_OBJECTION_CHEAPER_PHRASES = (
+    "مفيش حاجة أرخص",
+    "مفيش حاجه ارخص",
+    "مفيش حاجة ارخص",
+    "مفيش أرخص",
+    "مفيش ارخص",
+    "أرخص شوية",
+    "ارخص شوية",
+    "ارخص شويه",
+    "أرخص شويه",
+    "حاجة أرخص",
+    "حاجه ارخص",
+    "الصيني أرخص",
+    "الصيني ارخص",
+    "بنص التمن",
+    "بنص السعر",
+    "نص التمن",
+    "غالي عليا",
+    "غالية عليا",
+    "غاليه عليا",
+    "سعر أقل",
+    "سعر اقل",
+    "نوع أرخص",
+    "نوع ارخص",
+)
+ACRYLIC_MELTING_QA_WORDS = ("بيسيح", "بتسيح", "سيحان", "تسييح", "يسيح", "تسيح")
+BRAND_SHORT_AR: Dict[str, str] = {
+    "SHABAN": "شعبان",
+    "SH": "شعبان",
+    "AD": "أردين",
+    "ARDEN": "أردين",
+    "TW": "تايد واي",
+    "TIDEWAY": "تايد واي",
+    "TG": "تايجر",
+    "TIGER": "تايجر",
+}
+TIER_SHORT_AR: Dict[str, str] = {
+    "economy": "فئة اقتصادية",
+    "standard": "فئة قياسية",
+    "premium": "فئة احترافية",
+}
+
+
+def _is_price_objection_asking_cheaper(message: str) -> bool:
+    """True when customer objects to price and/or asks for a cheaper option on displayed bits."""
+    norm = normalize_digits(message or "").lower()
+    return any(p in norm for p in PRICE_OBJECTION_CHEAPER_PHRASES)
+
+
+def _is_acrylic_melting_qa(message: str) -> bool:
+    """
+    True ONLY for non-emergency acrylic/plastic melting troubleshooting questions (بيسيح/سيحان/تسييح).
+    STRICTLY NEVER matches safety emergencies (حرق/دخان/شرار/نار) — those stay on safety_stop_immediate_fast_path.
+    """
+    if _is_pre_reader_safety_emergency(message):
+        return False
+    norm = normalize_digits(message or "").lower()
+    # Ignore pure preventive buying requests like "عايز بنطة عشان ميسيحش" when no melting symptom is asked
+    if any(p in norm for p in ("ميسيحش", "ما يسيحش", "مايسيحش", "ميتسيحش", "من غير سيحان")):
+        return False
+    return any(w in norm for w in ACRYLIC_MELTING_QA_WORDS)
 
 
 def _extract_collet_bore_from_text(text: str) -> Optional[float]:
@@ -967,6 +1142,13 @@ def _select_once_per_session_fact(
             known_depth = float(d)
 
     candidates: List[Tuple[str, str]] = []
+    if _is_cladding_90_bending_ask(message, guarded_out.items):
+        candidates.append(
+            (
+                "cladding_90_t2_flat_tip",
+                "الطرف مسطح 2 مم (T2) مخصوص لثني الكلادينج عشان طبقة الألومنيوم متشقش.",
+            )
+        )
     if known_depth is not None and known_depth >= 12.0:
         candidates.append(
             (
@@ -1375,11 +1557,33 @@ def apply_number_and_unit_guard(
         or bool(guarded.referenced_attributes)
     )
     det_er = _extract_er_series(latest_msg)
+    collet_slash = _extract_collet_slash_shorthand(latest_msg)
+    if collet_slash is not None:
+        slash_bore, slash_er = collet_slash
+        if det_er is None:
+            det_er = slash_er
+        # Clear spurious ambiguity like "ER12 vs ER32" created by "<bore> /<ER>" shorthand
+        if guarded.ambiguous_numbers:
+            guarded.ambiguous_numbers = []
     det_th_fams = _detect_all_tool_holding_families(latest_msg)
     det_th_fam = _detect_tool_holding_family_from_text(latest_msg)
     cat_by_sku = load_catalog_by_sku()
 
-    if not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
+    if not guarded.items and collet_slash is not None:
+        slash_bore, slash_er = collet_slash
+        slash_fam = det_th_fam or "COLLET"
+        fs_s: Dict[str, str] = {"family_code": "explicit", "er_series": "explicit"}
+        if slash_fam == "COLLET":
+            fs_s["shank_d_mm"] = "explicit"
+        guarded.items.append(
+            RequestedItemSpec(
+                family_code=slash_fam,
+                er_series=slash_er,
+                shank_d_mm=slash_bore if slash_fam == "COLLET" else None,
+                field_sources=fs_s,  # type: ignore[arg-type]
+            )
+        )
+    elif not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
         if len(det_th_fams) >= 2:
             for th_f in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER"):
                 if th_f in det_th_fams:
@@ -1474,6 +1678,18 @@ def apply_number_and_unit_guard(
             item.shank_d_mm = item.ced_mm
             item.field_sources["shank_d_mm"] = item.field_sources.pop("ced_mm", "explicit")
             item.ced_mm = None
+        if collet_slash is not None and (fam_u in ("COLLET", "NUT") or not fam_u):
+            slash_bore, slash_er = collet_slash
+            target_f = fam_u or det_th_fam or "COLLET"
+            item.family_code = target_f
+            item.field_sources["family_code"] = "explicit"
+            item.er_series = slash_er
+            item.field_sources["er_series"] = "explicit"
+            if target_f == "COLLET":
+                item.shank_d_mm = slash_bore
+                item.field_sources["shank_d_mm"] = "explicit"
+                item.ced_mm = None
+                item.field_sources.pop("ced_mm", None)
 
     # Mixed COLLET + NUT integrity guard: when customer explicitly mentions BOTH كولت and صامولة
     # in the same turn, guarantee BOTH a COLLET item (with bore) AND a NUT item (bore-free) survive!
@@ -1534,6 +1750,88 @@ def apply_number_and_unit_guard(
                 if det_er and not it.er_series:
                     it.set_with_provenance("er_series", det_er, "explicit")
 
+    # Mixed SPANNER guard (wa_qq1zi90): when customer explicitly asks for "مفتاح ربط" / "مفتاح صامولة"
+    # alongside another tool and Reader omitted SPANNER (or mis-tagged it as NUT), guarantee SPANNER is included!
+    if "SPANNER" in det_th_fams and guarded.items:
+        if "NUT" not in det_th_fams:
+            for it in guarded.items:
+                if (
+                    str(it.family_code or "").upper() == "NUT"
+                    and it.ced_mm is None
+                    and it.shank_d_mm is None
+                ):
+                    it.family_code = "SPANNER"
+                    it.field_sources["family_code"] = "explicit"
+        has_spanner = any(str(it.family_code or "").upper() == "SPANNER" for it in guarded.items)
+        if not has_spanner:
+            fs_sp: Dict[str, str] = {"family_code": "explicit"}
+            if det_er:
+                fs_sp["er_series"] = "explicit"
+            guarded.items.append(
+                RequestedItemSpec(
+                    family_code="SPANNER",
+                    er_series=det_er,
+                    field_sources=fs_sp,  # type: ignore[arg-type]
+                )
+            )
+
+    # Board-thickness separation (wa_e1ggwjy): when a number immediately follows workpiece material
+    # (e.g. "أكريليك 8 ملي، قطر 4 ملي") without explicit flute-length keywords, store as board_thickness_mm
+    # and do NOT lock cel_mm to that thickness. Guard: ONLY treat as board_thickness when "سمك" is stated
+    # OR a separate diameter (قطر/مقاس or item.ced_mm != wp_thick) is present (never hijack "أكريليك 6 مم كعب 6"!).
+    norm_latest_digits = normalize_digits(latest_msg)
+    has_explicit_flute_kw = any(k in norm_latest_digits.lower() for k in ("سلاح", "حد قطع", "طول سلاح"))
+    m_wp_thick = WORKPIECE_THICKNESS_RE.search(norm_latest_digits)
+    if m_wp_thick and not has_explicit_flute_kw and guarded.items:
+        wp_thick = float(m_wp_thick.group(1))
+        has_explicit_samk = "سمك" in m_wp_thick.group(0)
+        m_explicit_ced = re.search(r"(?:قطر|مقاس)\s*(\d+(?:\.\d+)?)\s*(?:مم|ملي|مل|ملم|mm)?", norm_latest_digits, re.IGNORECASE)
+        exp_ced_val = float(m_explicit_ced.group(1)) if m_explicit_ced else None
+        for it in guarded.items:
+            if str(it.family_code or "").upper() in TOOL_HOLDING_FAMILIES:
+                continue
+            has_distinct_ced = bool(
+                (exp_ced_val is not None and abs(exp_ced_val - wp_thick) > 0.05)
+                or (it.ced_mm is not None and abs(float(it.ced_mm) - wp_thick) > 0.05)
+            )
+            if not (has_explicit_samk or has_distinct_ced):
+                continue
+            if it.board_thickness_mm is None:
+                it.set_with_provenance("board_thickness_mm", wp_thick, "explicit")
+            if it.cel_mm is not None and abs(float(it.cel_mm) - wp_thick) < 0.05:
+                it.cel_mm = None
+                it.field_sources.pop("cel_mm", None)
+            if exp_ced_val is not None:
+                if it.ced_mm is None or abs(float(it.ced_mm) - wp_thick) < 0.05:
+                    it.set_with_provenance("ced_mm", exp_ced_val, "explicit")
+    m_sh_or = SHANK_OR_CHOICE_RE.search(norm_latest_digits)
+    if m_sh_or and guarded.items:
+        sh1, sh2 = float(m_sh_or.group(1)), float(m_sh_or.group(2))
+        for it in guarded.items:
+            if str(it.family_code or "").upper() in TOOL_HOLDING_FAMILIES:
+                continue
+            if it.ced_mm is not None and abs(float(it.ced_mm) - sh1) < 0.05:
+                it.shank_d_mm = sh1
+                it.field_sources["shank_d_mm"] = "explicit"
+            elif it.ced_mm is not None and abs(float(it.ced_mm) - sh2) < 0.05:
+                it.shank_d_mm = sh2
+                it.field_sources["shank_d_mm"] = "explicit"
+
+    # Cladding 90° bending/grooving guard (wa_y56tliz): prioritize ALV flat-tip T2 cladding bit over sharp wood V bits
+    if _is_cladding_90_bending_ask(latest_msg, guarded.items):
+        if not guarded.items:
+            guarded.items.append(RequestedItemSpec())
+        it0 = guarded.items[0]
+        it0.workpiece = "cladding"
+        it0.field_sources["workpiece"] = "explicit"
+        it0.family_code = "ALV"
+        it0.field_sources["family_code"] = "explicit"
+        if it0.angle_deg is None and any(
+            c in normalize_digits(latest_msg).lower() for c in ("90", "زاوية قايمة", "زاويه قايمه", "زاوية قائمة", "قائمة", "قايمة")
+        ):
+            it0.angle_deg = 90.0
+            it0.field_sources["angle_deg"] = "explicit"
+
     return guarded, stripped, normalized
 
 
@@ -1541,7 +1839,7 @@ def _extract_v_angle(item: Dict[str, Any]) -> Optional[float]:
     if item.get("taper_angle_deg") is not None:
         return float(item["taper_angle_deg"])
     name = str(item.get("item_name") or "")
-    m = re.search(r"-V(\d+(?:\.\d+)?)", name)
+    m = re.search(r"-(?:AL)?V(\d+(?:\.\d+)?)", name)
     if m:
         return float(m.group(1))
     m2 = re.search(r"-A(\d+(?:\.\d+)?)", name)
@@ -1603,6 +1901,16 @@ class SoftCatalogMatcher:
             elif fam == req_fam:
                 score += 45.0
                 reasons.append(f"family={fam}")
+            elif (
+                req_fam == "ALEM"
+                and str(spec.workpiece or "").lower() == "acrylic"
+                and fam == "FEM"
+                and flutes == 1
+                and mat == "C"
+            ):
+                # Acrylic cutting allows compatible 1-flute solid carbide FEM alongside ALEM (aluminum untouched!)
+                score += 40.0
+                reasons.append("acrylic_compat_fem_1f")
             elif fam in FAMILY_COMPATIBILITY.get(req_fam, set()):
                 score += 28.0
                 reasons.append(f"compat_family={fam}")
@@ -1654,9 +1962,17 @@ class SoftCatalogMatcher:
                 elif fam in ("FEM", "EM", "BEM"):
                     score += 12.0
             elif wp in ALUMINUM_ACRYLIC_WORKPIECES:
-                if fam == "ALEM" or (wp == "cladding" and fam == "ALV"):
+                if wp == "cladding" and fam == "ALV":
+                    score += 55.0
+                    reasons.append("ALV_for_cladding")
+                elif wp == "cladding" and fam == "V":
+                    score -= 45.0
+                elif fam == "ALEM":
                     score += 40.0
                     reasons.append(f"{fam}_for_{wp}")
+                elif wp == "acrylic" and fam == "FEM" and flutes == 1 and mat == "C":
+                    score += 40.0
+                    reasons.append("FEM_1F_for_acrylic")
                 elif flutes == 1 and mat == "C":
                     score += 20.0
                 else:
@@ -2071,6 +2387,52 @@ def group_candidates(
                 )
                 pos += 1
 
+            # Compact differentiator_ar (STRICTLY <= 25 chars, 2-3 words max):
+            # Populate ONLY when 2+ variants in this same group share identical cel_mm at DIFFERENT prices
+            # (e.g. 6x22 at 370/420/500/575 EGP or 8x32 at 850/990 EGP). Unique-length variants stay untouched!
+            if fam not in TOOL_HOLDING_FAMILIES and len(variant_rows) >= 2:
+                cat_by_sku_grp = load_catalog_by_sku()
+                by_cel: Dict[Any, List[Dict[str, Any]]] = {}
+                for vr in variant_rows:
+                    by_cel.setdefault(vr.get("cel_mm"), []).append(vr)
+                for _cel_k, sub_rows in by_cel.items():
+                    distinct_prices = {r.get("price_egp") for r in sub_rows if r.get("price_egp") is not None}
+                    if len(sub_rows) < 2 or len(distinct_prices) < 2:
+                        continue
+                    oals = {r.get("oal_mm") for r in sub_rows if r.get("oal_mm") is not None}
+                    brands = {
+                        str((cat_by_sku_grp.get(str(r["sku"]).upper()) or {}).get("alloy_brand") or "").strip().upper()
+                        for r in sub_rows
+                    } - {""}
+                    tiers = {
+                        str((cat_by_sku_grp.get(str(r["sku"]).upper()) or {}).get("price_tier") or "").strip().lower()
+                        for r in sub_rows
+                    } - {""}
+                    srcs = {
+                        str((cat_by_sku_grp.get(str(r["sku"]).upper()) or {}).get("source_type") or "").strip().lower()
+                        for r in sub_rows
+                    } - {""}
+                    for vr in sub_rows:
+                        cat_row = cat_by_sku_grp.get(str(vr["sku"]).upper()) or {}
+                        diff_ar: Optional[str] = None
+                        if len(oals) >= 2 and vr.get("oal_mm") is not None:
+                            diff_ar = f"طول {_fmt_num(vr['oal_mm'])}"
+                        elif len(brands) >= 2:
+                            b_raw = str(cat_row.get("alloy_brand") or "").strip().upper()
+                            if b_raw in BRAND_SHORT_AR:
+                                diff_ar = BRAND_SHORT_AR[b_raw]
+                            elif b_raw:
+                                diff_ar = f"سبيكة {b_raw}"
+                            elif cat_row.get("price_tier"):
+                                diff_ar = TIER_SHORT_AR.get(str(cat_row["price_tier"]).lower())
+                        elif len(tiers) >= 2:
+                            diff_ar = TIER_SHORT_AR.get(str(cat_row.get("price_tier") or "").lower())
+                        elif len(srcs) >= 2:
+                            st_v = str(cat_row.get("source_type") or "").lower()
+                            diff_ar = "تصنيع الرواد" if st_v == "manufactured" else ("مستوردة" if st_v == "purchased" else None)
+                        if diff_ar:
+                            vr["differentiator_ar"] = diff_ar[:25]
+
             shortfall = bool(
                 g.requested_qty is not None and 0 < max_avail < float(g.requested_qty)
             )
@@ -2235,6 +2597,9 @@ def _match_troubleshooting_mode(message: str, symptom: Optional[str]) -> Dict[st
         return best
 
     by_id = {str(m.get("id") or ""): m for m in modes}
+    if any(k in combined for k in ACRYLIC_MELTING_QA_WORDS):
+        if "aluminum_melting_sticking" in by_id:
+            return by_id["aluminum_melting_sticking"]
     if any(k in combined for k in ("بتتلم", "تلمت", "بتبرد بسرع", "ضعيفه في شغل", "ضعيفة في شغل", "بتعجن")):
         return {
             "id": "rapid_dulling",
@@ -3633,6 +3998,139 @@ class CoreEngine:
             erp_ms,
         )
 
+    def _handle_price_objection_cheaper_tier(
+        self,
+        *,
+        message: str,
+        state: SessionState,
+        already_confirmed: Dict[str, Any],
+        secondary_answers: List[str],
+    ) -> Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]:
+        """
+        On price objection asking for a cheaper option on displayed bits (e.g. 'مفيش حاجة أرخص شوية؟'),
+        run ONE live ERP check for lower-tier in-stock alternatives (TCT / CW / economy cutting bits at same ced_mm).
+        Passes verified `cheaper_alternatives` if found, or `cheaper_tier_available=False` (zero hedging).
+        """
+        displayed = state.displayed_products[:4]
+        disp_skus = {p.sku for p in displayed}
+        disp_prices = [p.price_egp for p in displayed if p.price_egp is not None]
+        min_disp_price = min(disp_prices) if disp_prices else None
+
+        target_ced = None
+        for p in displayed:
+            if p.specs.get("ced_mm") is not None:
+                target_ced = float(p.specs["ced_mm"])
+                break
+        if target_ced is None and already_confirmed.get("ced_mm") is not None:
+            target_ced = float(already_confirmed["ced_mm"])
+
+        target_wp = str(already_confirmed.get("workpiece") or "").lower()
+        target_depth = already_confirmed.get("board_thickness_mm") or already_confirmed.get("cel_mm")
+
+        cand_rows: List[Dict[str, Any]] = []
+        if target_ced is not None:
+            for row in self.matcher.catalog:
+                sku = str(row.get("item_code") or "")
+                if not sku or sku in disp_skus:
+                    continue
+                if row.get("is_double_ended") or str(row.get("family_code") or "") == "DOUBLE_ENDED":
+                    continue
+                fam = str(row.get("family_code") or "").upper()
+                mat = str(row.get("material_code") or "").upper()
+                ced = row.get("ced_mm")
+                if ced is None or abs(float(ced) - target_ced) > 0.1:
+                    continue
+                if fam not in ("EM", "FEM", "SEM", "REM", "RSEM", "ALEM"):
+                    continue
+                if target_wp in ("mdf", "mdf_melamine", "plywood", "acrylic", "aluminum", "cladding") and mat == "HSS":
+                    continue
+                if target_wp not in ALUMINUM_ACRYLIC_WORKPIECES and fam == "ALEM":
+                    continue
+                if target_depth is not None and row.get("cel_mm") is not None:
+                    if float(row["cel_mm"]) < float(target_depth) - 0.1:
+                        continue
+                tier = str(row.get("price_tier") or "").lower()
+                if mat in ("TCT", "CW") or tier == "economy":
+                    cand_rows.append(row)
+
+        cand_rows.sort(
+            key=lambda r: (
+                0 if str(r.get("material_code") or "").upper() in ("TCT", "CW") else 1,
+                float(r.get("cel_mm") or 99.0),
+                str(r.get("item_code") or ""),
+            )
+        )
+        cand_skus = [str(r["item_code"]) for r in cand_rows[:14]]
+        live_map, erp_err, erp_ms = self.erp.fetch_items_live(cand_skus) if cand_skus else ({}, None, 0.0)
+
+        cheaper_alts: List[Dict[str, Any]] = []
+        v_prices = [p.price_egp for p in displayed if p.price_egp is not None]
+        v_skus = [p.sku for p in displayed]
+        r_stocks = [p.available_qty for p in displayed]
+
+        for r in cand_rows[:14]:
+            sku = str(r["item_code"])
+            lv = live_map.get(sku)
+            if not (lv and lv.in_stock and lv.unreserved_stock > 0 and lv.price_egp is not None and not lv.disabled):
+                continue
+            if min_disp_price is not None and lv.price_egp >= min_disp_price - 0.5:
+                continue
+            fam = str(r.get("family_code") or "")
+            mat = str(r.get("material_code") or "")
+            fam_ar = FAMILY_SHORT_AR.get(fam, r.get("family_name_ar") or fam)
+            mat_ar = _material_label_ar(mat)
+            cheaper_alts.append(
+                {
+                    "sku": sku,
+                    "label_ar": f"{fam_ar} {mat_ar}".strip(),
+                    "ced_mm": r.get("ced_mm"),
+                    "shank_d_mm": r.get("shank_d_mm"),
+                    "cel_mm": r.get("cel_mm"),
+                    "price_egp": lv.price_egp,
+                    "available_qty": lv.unreserved_stock,
+                }
+            )
+
+        cheaper_alts.sort(key=lambda a: (float(a["price_egp"]), float(a.get("cel_mm") or 99.0)))
+        cheaper_alts = cheaper_alts[:2]
+        for alt in cheaper_alts:
+            v_prices.append(float(alt["price_egp"]))
+            v_skus.append(str(alt["sku"]))
+            r_stocks.append(float(alt["available_qty"]))
+
+        qa_instr = (
+            "اشرح بثقة (بدون كلمة 'غالبًا' أو تهرب) ليه الكربيد المصمت يعيش أكتر ويحمي الألواح، "
+            "وبعدها اعرض البديل الأرخص المتاح فعلياً في cheaper_alternatives بسعره المؤكد ومقاس كعبه، واختم بسؤال واحد قصير."
+            if cheaper_alts
+            else "اشرح بثقة (بدون كلمة 'غالبًا') قيمة الكربيد المصمت في العمر وجودة القطع، "
+            "وأكّد بصراحة إنه مفيش فئة أرخص متاحة حالياً في المخزن لنفس المقاس، واختم بسؤال واحد قصير."
+        )
+        return (
+            DialogDecision(
+                action="product_followup_qa",
+                dialog_rule_fired="price_objection_cheaper_tier_writer",
+                fast_path=False,
+                resolved_products=displayed,
+                already_confirmed_specs=already_confirmed,
+                active_skill="sales_and_objections",
+                followup_context={
+                    "do_not_relist_table": True,
+                    "is_price_objection": True,
+                    "cheaper_tier_available": bool(cheaper_alts),
+                    "cheaper_alternatives": cheaper_alts,
+                    "displayed_summary": _enrich_displayed_summary_for_qa(displayed),
+                    "answer_concisely_ar": qa_instr,
+                },
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                recommended_stocks=r_stocks,
+                secondary_answers_ar=secondary_answers,
+            ),
+            [],
+            erp_err,
+            erp_ms,
+        )
+
     def build_dialog_decision(
         self,
         message: str,
@@ -3686,9 +4184,10 @@ class CoreEngine:
                     already_confirmed["family_code"] = str(cat_it["family_code"])
 
         is_tb_complaint = _is_non_emergency_troubleshooting_complaint(message)
+        is_melting_qa = _is_acrylic_melting_qa(message)
 
         # Reset troubleshooting turn counter on normal product / quotation / company turns
-        if (not is_tb_complaint) and guarded_out.intent in (
+        if (not is_tb_complaint) and (not is_melting_qa) and guarded_out.intent in (
             "direct_product",
             "recommendation_incomplete",
             "recommendation_confused",
@@ -3877,7 +4376,9 @@ class CoreEngine:
             )
 
         # 5. Troubleshooting & Safety Escalation (Stateful + SKU Grounded + Fast Human Handoff)
-        if guarded_out.intent == "troubleshooting" or is_tb_complaint:
+        # Note: safety_stop_immediate_fast_path ALWAYS evaluates FIRST inside Step 5;
+        # acrylic melting Q&A (is_melting_qa) runs STRICTLY AFTER safety stop!
+        if guarded_out.intent == "troubleshooting" or is_tb_complaint or is_melting_qa:
             is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
             mode = _match_troubleshooting_mode(message, guarded_out.troubleshooting_symptom)
             if is_safety:
@@ -3987,6 +4488,16 @@ class CoreEngine:
                 0.0,
             )
 
+        # 7b. Price Objection Asking for Cheaper Option (wa_op57h8m T2):
+        # Run ONE live ERP cheaper-tier lookup on displayed products instead of dodging or hedging!
+        if state.displayed_products and _is_price_objection_asking_cheaper(message):
+            return self._handle_price_objection_cheaper_tier(
+                message=message,
+                state=state,
+                already_confirmed=already_confirmed,
+                secondary_answers=secondary_answers,
+            )
+
         # Precedence #3: Pure evaluative/quality Q&A OR product_followup with displayed_products & NO spec/qty/price/image change
         # -> Answer concisely in 1-2 sentences; NEVER hijack to browse_escape or re-list the full table!
         # (Explicit comparison questions on displayed products are handled by displayed_reference_qa_writer in Section 8.)
@@ -4047,6 +4558,18 @@ class CoreEngine:
                     }
                     for p in state.displayed_products[:4]
                 ]
+                confirmed_wp = (
+                    already_confirmed.get("workpiece")
+                    or (state.confirmed_specs.workpiece if state.confirmed_specs else None)
+                )
+                if confirmed_wp:
+                    already_confirmed["workpiece"] = confirmed_wp
+                answer_hint = (
+                    "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، "
+                    "وممنوع تماماً تعيد السؤال عن الخامة لأن confirmed_workpiece معروف بالفعل، واختم بسؤال واحد قصير عن الخطوة الجاية."
+                    if confirmed_wp
+                    else "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، واختم بسؤال واحد قصير."
+                )
                 return (
                     DialogDecision(
                         action="product_followup_qa",
@@ -4055,7 +4578,8 @@ class CoreEngine:
                         already_confirmed_specs=already_confirmed,
                         followup_context={
                             "do_not_relist_table": True,
-                            "answer_concisely_ar": "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، واختم بسؤال واحد قصير.",
+                            "confirmed_workpiece": confirmed_wp,
+                            "answer_concisely_ar": answer_hint,
                             "displayed_materials": disp_mats,
                             "same_material_note_ar": same_mat_note,
                             "displayed_summary": disp_summary,
@@ -4286,6 +4810,26 @@ class CoreEngine:
             already_confirmed.get("workpiece") or already_confirmed.get("family_code")
         )
 
+        # 9c. Marble / Granite Dry-Cutting Guard (wa_zvt7qya):
+        # Block existence_check / drill dump when customer explicitly wants DRY marble/granite cutting.
+        # Wet marble/granite requests (without dry cues) continue to M&G_TOOL search normally.
+        if _is_marble_dry_cutting_ask(message, guarded_out.items, already_confirmed):
+            return (
+                DialogDecision(
+                    action="fast_path_reply",
+                    dialog_rule_fired="marble_dry_cutting_guard_fast_path",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "يا هندسة عندنا بنط ألمظ مخصصة للرخام والجرانيت، لكن كلها بتحتاج تبريد مية مستمر 100% أثناء الشغل — للأسف مفيش عندنا بنط رخام أو جرانيت للشغل على الناشف لأن الحرارة العالية بتحرق وتدمر البنطة فوراً. لو تقدر تجهز تبريد مية مستمر قولي قطر الحفر والكعب عشان أرشحلك المناسب؟"
+                    ],
+                    already_confirmed_specs=already_confirmed,
+                    secondary_answers_ar=secondary_answers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
         # Tool-holding items (COLLET/NUT/EXT_HOLDER/SPANNER) with known er_series or shank do NOT need workpiece/board_thickness!
         is_ready_tool_holding = any(
@@ -4293,7 +4837,15 @@ class CoreEngine:
             and (it.er_series is not None or it.shank_d_mm is not None)
             for it in guarded_out.items
         )
-        if guarded_out.intent == "recommendation_incomplete" and not is_ready_tool_holding:
+        is_mixed_bit_with_spanner = (
+            len(guarded_out.items) >= 2
+            and any(str(it.family_code or "").upper() == "SPANNER" for it in guarded_out.items)
+            and any(it.ced_mm is not None for it in guarded_out.items)
+        )
+        is_cladding_90_ready = _is_cladding_90_bending_ask(message, guarded_out.items)
+        if guarded_out.intent == "recommendation_incomplete" and not (
+            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready
+        ):
             missing: List[str] = []
             if not already_confirmed.get("workpiece"):
                 missing.append("workpiece")
@@ -4592,7 +5144,7 @@ class CoreEngine:
             and (it.er_series is not None or guarded_out.wants_price)
             for it in guarded_out.items
         )
-        if guarded_out.is_existence_check and all_dims_unspecified and not is_direct_tool_holding_lookup:
+        if guarded_out.is_existence_check and all_dims_unspecified and not is_direct_tool_holding_lookup and not is_cladding_90_ready:
             in_stock_diams = sorted(
                 {c.ced_mm for g in groups for c in g.candidates if c.ced_mm is not None}
             )
