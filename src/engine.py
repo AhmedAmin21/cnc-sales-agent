@@ -165,11 +165,11 @@ WORKSHOP_RESHARPENING_RE = re.compile(
     re.IGNORECASE,
 )
 WORKSHOP_BIT_SHORTENING_RE = re.compile(
-    r"(?:تقصير|بتقصرو?ا?|تقصرو?ا?|تقصّر|\bshorten\w*)",
+    r"(?:تقصير|بتقصرو?ا?|تقصرو?ا?|تقصّر|[أا]قصر(?:ها|هم|ه)?|نقصر(?:ها|هم)?|تتقصر|يتقصر|\bshorten\w*)",
     re.IGNORECASE,
 )
 WORKSHOP_CUSTOM_MFG_RE = re.compile(
-    r"(?:تصنيع(?:\s+مخصوص)?|بتصنعو?ا?|تصنعو?ا?|عمول[ةه]|تفصيل\s+بنط|مخصوص\s+من\s+عمود|\bcustom\s+manufactur\w*)",
+    r"(?:تصنيع(?:\s+مخصوص)?|بتصنعو?ا?|تصنعو?ا?|عمول[ةه]|تفصيل(?:\s+بنط[ةه]?)?|مخصوص\s+من\s+عمود|\bcustom\s+manufactur\w*)",
     re.IGNORECASE,
 )
 WORKSHOP_SHIPPING_RE = re.compile(
@@ -512,10 +512,23 @@ def _detect_profile_intent_and_group(
     fam = (item.family_code or "").upper() if item else ""
     if fam in TOOL_HOLDING_FAMILIES:
         return False, None, False
+    # Protect 3D carving (TBN / BN / carving_3d / أويمة / بارز وغائر / 3D) from being hijacked by profile_bits
+    # even when "ضلفة باب" appears in the customer message!
+    if any(
+        str(it.family_code or "").upper() in ("TBN", "BN", "FBN", "RBN")
+        or str(it.operation or "").lower() == "carving_3d"
+        for it in items
+    ):
+        return False, None, False
     if item and item.exact_sku and item.exact_sku.upper() not in load_profile_index_by_sku():
         return False, None, False
 
     norm = _norm_ar_profile(message)
+    if any(
+        w in norm
+        for w in ("اويمه", "اويمة", "بارز وغائر", "بارز وغاءر", "3d", "ثري دي", "ثرى دى", "نحت ثلاثي", "حفر ثلاثي")
+    ):
+        return False, None, False
     if any(w in norm for w in ("الومنيوم", "المونيوم", "الومنتال", "اليمنتال", "كلادينج")):
         return False, None, False
     if any(w in norm for w in ("كولت", "صامول", "تطويل", "اندميل", "اند ميل", "بول نوز", "بولنوز", "مبرد")):
@@ -872,6 +885,69 @@ def _is_marble_dry_cutting_ask(
     return any(w in norm for w in DRY_CUTTING_KEYWORDS)
 
 
+def _is_wet_marble_granite_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+    confirmed: Dict[str, Any],
+) -> bool:
+    """
+    True when customer asks for marble/granite/stone cutting/drilling WITHOUT dry-cutting cues.
+    Dry asks (ناشف / بدون مية) stay on marble_dry_cutting_guard_fast_path.
+    Regular wood/metal drilling returns False.
+    """
+    if _is_marble_dry_cutting_ask(message, items, confirmed):
+        return False
+    norm = normalize_digits(message or "").lower()
+    has_stone_text = any(w in norm for w in MARBLE_STONE_KEYWORDS)
+    has_stone_spec = bool(
+        str(confirmed.get("workpiece") or "").lower() in STONE_WORKPIECES
+        or any(
+            str(it.workpiece or "").lower() in STONE_WORKPIECES
+            or str(it.family_code or "").upper() == "M&G_TOOL"
+            for it in items
+        )
+    )
+    return has_stone_text or has_stone_spec
+
+
+COMPOUND_TECHNICAL_QUESTION_CUES = (
+    "وبالمناسبة",
+    "وبالمناسبه",
+    "بالمناسبة",
+    "بالمناسبه",
+    "ينفع أشتغل بيها",
+    "ينفع اشتغل بيها",
+    "أشتغل بيها ولا",
+    "اشتغل بيها ولا",
+    "ولا محتاج بنطة تانية",
+    "ولا محتاج بنطه تانيه",
+    "ولا لازم بنطة تانية",
+    "ولا لازم بنطه تانيه",
+    "أويمة 3d",
+    "اويمة 3d",
+    "اويمه 3d",
+    "بارز وغائر",
+)
+
+
+def _has_compound_technical_question(message: str) -> bool:
+    """True when a confirmation turn ALSO asks a separate technical/capability question (wa_2363icv T4)."""
+    norm = normalize_digits(message or "").lower()
+    return any(c in norm for c in COMPOUND_TECHNICAL_QUESTION_CUES)
+
+
+CNC_MACHINE_SALE_RE = re.compile(
+    r"(?:بتبيعو?ا?|عندكم|عندك|موجود|اسعار|أسعار|سعر).*(?:مكن(?:[ةه])?\s*(?:راوتر|cnc)|ماكين[ةه]\s*(?:راوتر|cnc)|راوتر\s*cnc)",
+    re.IGNORECASE,
+)
+
+
+def _is_cnc_machine_sale_inquiry(message: str) -> bool:
+    """True when customer asks to buy a CNC router machine (out of catalog)."""
+    norm = normalize_digits(message or "").lower()
+    return bool(CNC_MACHINE_SALE_RE.search(norm))
+
+
 def _is_cladding_90_bending_ask(
     message: str,
     items: Sequence[RequestedItemSpec],
@@ -1165,6 +1241,17 @@ def _select_once_per_session_fact(
             known_depth = float(d)
 
     candidates: List[Tuple[str, str]] = []
+    active_fams = {str(it.family_code or "").upper() for it in guarded_out.items if it.family_code}
+    if "M&G_TOOL" in active_fams or (
+        any(str(it.workpiece or "").lower() in STONE_WORKPIECES for it in guarded_out.items)
+        and not _is_marble_dry_cutting_ask(message, guarded_out.items, {})
+    ):
+        candidates.append(
+            (
+                "marble_wet_cooling_mandatory",
+                "تنبيه مهم: بنط الرخام والجرانيت الألمظ لازم تشتغل بتبريد مية مستمر 100% طول الشغل عشان الحرارة متحرقش الألماظ وتبوظ البنطة.",
+            )
+        )
     if _is_cladding_90_bending_ask(message, guarded_out.items):
         candidates.append(
             (
@@ -3023,7 +3110,15 @@ def _detect_workshop_service_topics(message: str, reader_out: ReaderOutput) -> L
     is_single_flute_only = bool(re.search(r"(?:سن\s+واحد|1\s*سن|سن\s*1)", text)) and not bool(
         re.search(r"(?:سن\s+(?:ال)?بنط|سن\s+للبنط|إعادة\s+سن|اعاد[ةه]\s+سن|شحذ|تسنين|\bresharpen\w*)", text, re.IGNORECASE)
     )
-    if (not is_single_flute_only) and (topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text)):
+    # Detect dull bits needing factory resharpening ("5 بنط كربيد متلمين") without catching troubleshooting complaints ("بتتلم بسرعة")
+    has_dull_bits_for_resharp = bool(
+        re.search(r"(?:متلم(?:ين|[ةه])?)", text)
+        and not _is_non_emergency_troubleshooting_complaint(message)
+        and any(w in text for w in ("مصنع", "المصنع", "بتعملوا", "تعملوا", "أقصر", "اقصر", "تقصير", "سن", "بنط"))
+    )
+    if (not is_single_flute_only) and (
+        topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text) or has_dull_bits_for_resharp
+    ):
         _add("resharpening")
     if topic in ("bit_shortening", "shortening") or WORKSHOP_BIT_SHORTENING_RE.search(text):
         _add("bit_shortening")
@@ -4872,19 +4967,16 @@ class CoreEngine:
                 0.0,
             )
 
-        # 2. Out of catalog (Fast-Path)
-        if guarded_out.intent == "out_of_catalog":
-            facts = load_company_facts()
-            policy = (facts.get("out_of_catalog") or {}).get(
-                "policy_ar",
-                "مبنبعش قطع غيار المكن زي الحساسات أو طلمبات المية — تخصصنا بنط وأدوات القطع والكولتات.",
-            )
+        # 2. Out of catalog (Fast-Path — covers CNC router machines AND machine spare parts)
+        if guarded_out.intent == "out_of_catalog" or _is_cnc_machine_sale_inquiry(message):
             return (
                 DialogDecision(
                     action="fast_path_reply",
                     dialog_rule_fired="out_of_catalog_fast_path",
                     fast_path=True,
-                    fast_path_bubbles=[f"للأسف يا هندسة {policy} تحب تسأل عن أي بنطة أو كولت؟"],
+                    fast_path_bubbles=[
+                        "للأسف يا هندسة مبنبعش مكن راوتر CNC ولا قطع غيار المكن — تخصصنا بنط وأدوات القطع والكولتات ومستلزماتها. تحب تسأل عن أي بنطة أو كولت؟"
+                    ],
                 ),
                 [],
                 None,
@@ -5315,9 +5407,11 @@ class CoreEngine:
                     0.0,
                 )
             if matched_disp:
+                has_compound_tech_q = _has_compound_technical_question(message)
                 # Cart Completeness: confirming a displayed bit + adding new item(s) (e.g. collet/nut)
                 # -> Preserve the confirmed bit AND resolve every newly added item via live ERPNext!
-                if precedence.has_new_addon_items and not precedence.is_comparison_question:
+                # (Do NOT hijack compound technical capability questions like "هاخد واحدة، وبالمناسبة لو هعمل أويمة 3D...")
+                if precedence.has_new_addon_items and not precedence.is_comparison_question and not has_compound_tech_q:
                     return self._handle_mixed_confirmed_and_addon_turn(
                         message=message,
                         matched_disp=matched_disp,
@@ -5326,9 +5420,9 @@ class CoreEngine:
                         already_confirmed=already_confirmed,
                         secondary_answers=secondary_answers,
                     )
-                # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم") or natural objections
-                # ("ليه اول واحدة غالية كدا") into rigid price/selection Fast-Path — even if Reader carried
-                # over context quantity from an earlier turn!
+                # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم"), natural objections
+                # ("ليه اول واحدة غالية كدا"), OR compound confirm + technical capability questions
+                # ("تمام هاخد واحدة من أول نوع، وبالمناسبة لو هعمل أويمة 3D...") into rigid Fast-Path!
                 has_explicit_qty_in_msg = bool(
                     guarded_out.quantity is not None
                     and any(
@@ -5336,9 +5430,13 @@ class CoreEngine:
                         for it in guarded_out.items
                     )
                 )
-                if precedence.is_comparison_question or (
-                    _is_followup_question_or_objection(message)
-                    and not (has_explicit_qty_in_msg or guarded_out.wants_images or _has_selection_verb(message))
+                if (
+                    precedence.is_comparison_question
+                    or has_compound_tech_q
+                    or (
+                        _is_followup_question_or_objection(message)
+                        and not (has_explicit_qty_in_msg or guarded_out.wants_images or _has_selection_verb(message))
+                    )
                 ):
                     v_prices_qa = [
                         p.price_egp
@@ -5348,11 +5446,16 @@ class CoreEngine:
                     v_skus_qa = [p.sku for p in state.displayed_products]
                     r_stocks_qa = [p.available_qty for p in matched_disp]
                     state.last_resolved_product = matched_disp[0]
-                    qa_instruction = (
-                        "اشرح الفرق الفعلي والحقيقي بين النسخ المعروضة بناءً على البيانات (الخامة/السبيكة/المصدر مستوردة ولا تصنيع الرواد/المقاسات/السعر) بوضوح في جملتين بدون تكرار سرد القائمة بنفس الشكل، واختم بسؤال واحد قصير عن أنهي نسخة يختارها."
-                        if precedence.is_comparison_question
-                        else "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير."
-                    )
+                    if has_compound_tech_q and len(matched_disp) == 1 and _has_selection_verb(message):
+                        c_qty = guarded_out.quantity or 1
+                        _upsert_cart_item(state, matched_disp[0], int(c_qty))
+                        state.last_confirmed_qty = int(c_qty)
+                    if precedence.is_comparison_question:
+                        qa_instruction = "اشرح الفرق الفعلي والحقيقي بين النسخ المعروضة بناءً على البيانات (الخامة/السبيكة/المصدر مستوردة ولا تصنيع الرواد/المقاسات/السعر) بوضوح في جملتين بدون تكرار سرد القائمة بنفس الشكل، واختم بسؤال واحد قصير عن أنهي نسخة يختارها."
+                    elif has_compound_tech_q:
+                        qa_instruction = "أكّد اختيار العميل للبنطة المحددة بسعرها المؤكد باختصار، ثم جاوب بصراحة وبوضوح على سؤاله الفني الإضافي (مثلاً للأويمة 3D بارز وغائر وتفاصيل دقيقة الأنسب بنطة بول نوز مسلوبة TBN مش نص كورة عادية)، واختم بسؤال واحد قصير."
+                    else:
+                        qa_instruction = "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير."
                     return (
                         DialogDecision(
                             action="product_followup_qa",
@@ -5364,6 +5467,8 @@ class CoreEngine:
                             followup_context={
                                 "do_not_relist_table": True,
                                 "is_comparison_question": precedence.is_comparison_question,
+                                "is_compound_technical_question": has_compound_tech_q,
+                                "confirmed_qty": guarded_out.quantity if has_compound_tech_q else None,
                                 "answer_concisely_ar": qa_instruction,
                                 "resolved_summary": _enrich_displayed_summary_for_qa(matched_disp[:4]),
                                 "all_displayed_summary": _enrich_displayed_summary_for_qa(
@@ -5592,6 +5697,49 @@ class CoreEngine:
                 0.0,
             )
 
+        # 9d. Wet Marble / Granite Routing (wa_d60bvbn T1):
+        # Remap DRILL / generic cutting families to M&G_TOOL diamond marble/granite bits (with mandatory 100% water cooling fact)
+        # ONLY when stone/marble/granite is requested WITHOUT dry-cutting cues. Regular wood/metal drilling stays DRILL!
+        is_wet_marble = _is_wet_marble_granite_ask(message, guarded_out.items, already_confirmed)
+        if is_wet_marble:
+            if not guarded_out.items:
+                guarded_out.items.append(
+                    RequestedItemSpec(
+                        family_code="M&G_TOOL",
+                        workpiece="marble",
+                        ced_mm=already_confirmed.get("ced_mm"),
+                        shank_d_mm=already_confirmed.get("shank_d_mm"),
+                        field_sources={"family_code": "explicit", "workpiece": "explicit"},
+                    )
+                )
+            else:
+                for it in guarded_out.items:
+                    f_u = str(it.family_code or "").upper()
+                    if f_u in ("", "DRILL", "HB", "EM", "FEM", "SEM", "REM", "BN", "TBN"):
+                        it.family_code = "M&G_TOOL"
+                        it.field_sources["family_code"] = "explicit"
+                    if not it.workpiece:
+                        it.workpiece = "marble"
+                        it.field_sources.setdefault("workpiece", "explicit")
+            already_confirmed["family_code"] = "M&G_TOOL"
+            already_confirmed.setdefault("workpiece", "marble")
+
+        # 9e. 3D Carving (TBN) Protection (wa_ccqgcmn T1):
+        # If customer explicitly asks for 3D relief carving (أويمة / بارز وغائر / carving_3d),
+        # never let "ضلفة باب" misroute family_code to PROFILE — keep TBN/3D carving!
+        norm_3d = _norm_ar_profile(message)
+        is_explicit_3d_carving = bool(
+            any(w in norm_3d for w in ("اويمه", "اويمة", "بارز وغائر", "بارز وغاءر", "3d", "ثري دي", "ثرى دى"))
+            or any(str(it.operation or "").lower() == "carving_3d" for it in guarded_out.items)
+        )
+        if is_explicit_3d_carving:
+            for it in guarded_out.items:
+                if str(it.family_code or "").upper() in ("PROFILE", "BB", ""):
+                    it.family_code = "TBN"
+                    it.field_sources["family_code"] = "explicit"
+            if str(already_confirmed.get("family_code") or "").upper() in ("PROFILE", "BB", ""):
+                already_confirmed["family_code"] = "TBN"
+
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
         # Tool-holding items (COLLET/NUT/EXT_HOLDER/SPANNER) with known er_series or shank do NOT need workpiece/board_thickness!
         is_ready_tool_holding = any(
@@ -5605,8 +5753,11 @@ class CoreEngine:
             and any(it.ced_mm is not None for it in guarded_out.items)
         )
         is_cladding_90_ready = _is_cladding_90_bending_ask(message, guarded_out.items)
+        is_wet_marble_ready = bool(
+            is_wet_marble and any(it.ced_mm is not None or it.shank_d_mm is not None for it in guarded_out.items)
+        )
         if guarded_out.intent == "recommendation_incomplete" and not (
-            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready
+            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready or is_wet_marble_ready
         ):
             missing: List[str] = []
             if not already_confirmed.get("workpiece"):
