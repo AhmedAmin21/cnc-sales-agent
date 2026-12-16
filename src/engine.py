@@ -1184,10 +1184,17 @@ def _compute_fast_path_precedence(
         )
     )
 
+    distinct_req_fams = {
+        str(it.family_code or "").upper()
+        for it in guarded_out.items
+        if it.family_code
+    }
+    is_multi_family_request = len(distinct_req_fams) >= 2
+
     return FastPathPrecedence(
         allow_quotation_collect=(not is_avail_or_price) and (not has_unresolved_new_items),
         allow_chitchat_greeting=(not is_explicit_ws) and (not bool(ws_topics)),
-        allow_displayed_ref_fast_path=(not is_comp) and (not has_addons),
+        allow_displayed_ref_fast_path=(not is_comp) and (not has_addons) and (not is_multi_family_request),
         allow_browse_escape=(not is_deco_browse),
         is_comparison_question=is_comp,
         has_new_addon_items=has_addons,

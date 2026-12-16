@@ -223,18 +223,40 @@ class TestV146RoutingAndCart(unittest.TestCase):
         self.assertTrue(all(gl.er_series == "ER20" for gl in nut_gls))
 
         # T5: availability/price follow-up MUST NOT be hijacked by quotation_collect_customer_info!
-        r5, _ = eng.run_turn(
+        r5, st5 = eng.run_turn(
             "عندك كولت 6 ملي وصامولة er20",
             session_id="s_op57",
             state=st4,
         )
         self.assertNotEqual(r5.dialog_rule_fired, "quotation_collect_customer_info")
+        self.assertNotEqual(r5.dialog_rule_fired, "displayed_reference_resolved_fast_path")
         self.assertEqual(r5.dialog_rule_fired, "smart_grouped_products")
         dec5 = w.decisions[-1]
         self.assertEqual(dec5.active_skill, "collets_and_nuts")
         fams5 = {gl.family_code for gl in dec5.grouped_variants}
         self.assertIn("COLLET", fams5)
         self.assertIn("NUT", fams5)
+
+        # T5b: Even if Reader classifies "عندك كولت 6 ملي وصامولة er20" as product_followup after T4 showed
+        # both COLLET & NUT, multi-family guard MUST block displayed_reference_resolved_fast_path so NUT is never dropped!
+        eng5b, w5b = self._make_engine(
+            [
+                ReaderOutput(
+                    intent="product_followup",
+                    wants_price=True,
+                    items=[
+                        RequestedItemSpec(family_code="COLLET", shank_d_mm=6.0, er_series="ER20", field_sources={"family_code": "explicit", "shank_d_mm": "explicit", "er_series": "explicit"}),
+                        RequestedItemSpec(family_code="NUT", er_series="ER20", field_sources={"family_code": "explicit", "er_series": "explicit"}),
+                    ],
+                )
+            ]
+        )
+        r5b, _ = eng5b.run_turn("عندك كولت 6 ملي وصامولة er20", session_id="s_op57b", state=st4)
+        self.assertEqual(r5b.dialog_rule_fired, "smart_grouped_products")
+        self.assertEqual(w5b.decisions[-1].active_skill, "collets_and_nuts")
+        fams5b = {gl.family_code for gl in w5b.decisions[-1].grouped_variants}
+        self.assertIn("COLLET", fams5b)
+        self.assertIn("NUT", fams5b)
 
     def test_pos_2_wa_v6m3bg5_t4_and_t5_bore_inference_and_comparison(self) -> None:
         """wa_v6m3bg5 T4 & T5: infers 8mm bore for ER25 collet from confirmed bit AND T5 explains 850 vs 990 difference."""
