@@ -220,6 +220,18 @@ SAFETY_PREVENTIVE_PHRASES = (
     "من غير دخان",
 )
 
+TROUBLESHOOTING_COMPLAINT_RE = re.compile(
+    r"(?:بتتكسر|بتكسر|اتكسرت|اتكسر|قطمت|بتقطم|مش\s+بتستحمل|مبتستحملش|"
+    r"بتتلم|تلمت|بتبرد\s+بسرع[ةه]|مش\s+بتقطع|مبتقطعش|بتعجن|بتهرس|ضعيف[ةه]\s+في\s+شغل|"
+    r"رعش[ةه]|اهتزاز|ريج[ةه]|تموجات|السطح\s+(?:طالع\s+)?مش\s+نضيف|سطح\s+خشن|تنسيل|تشليع|بتصفر|"
+    r"اتعوجت|اتلوت|بتتعوج)",
+    re.IGNORECASE,
+)
+TROUBLESHOOTING_PREVENTIVE_RE = re.compile(
+    r"(?:مش\s+بتتكسر|ما\s*تتكسرش|متتكسرش|عشان\s+م(?:ا\s*)?تتكسرش|عشان\s+م(?:ا\s*)?تتلمش|من\s+غير\s+كسر)",
+    re.IGNORECASE,
+)
+
 BARE_NUMBER_REPLY_RE = re.compile(
     r"^\s*(\d+(?:\.\d+)?)\s*(?:مم|ملي|مل|ملم|mm)?\s*$",
     re.IGNORECASE,
@@ -1613,6 +1625,20 @@ def _bind_pending_spec_number(
     return True
 
 
+def _is_non_emergency_troubleshooting_complaint(message: str) -> bool:
+    """
+    Detect authentic non-emergency workshop complaints (bit snapping, rapid dulling, chatter/rough finish, bending)
+    even if the Reader classifies them as direct_product/product_followup due to mentioned dimensions.
+    Strictly excludes preventive phrasing (e.g. 'عشان متتكسرش') and chamfer bit names ('كسر سوكة').
+    """
+    text = normalize_digits(message or "").strip()
+    if not text:
+        return False
+    if TROUBLESHOOTING_PREVENTIVE_RE.search(text):
+        return False
+    return bool(TROUBLESHOOTING_COMPLAINT_RE.search(text))
+
+
 def _match_troubleshooting_mode(message: str, symptom: Optional[str]) -> Dict[str, Any]:
     tb = load_troubleshooting()
     combined = normalize_digits(f"{message} {symptom or ''}")
@@ -1624,7 +1650,34 @@ def _match_troubleshooting_mode(message: str, symptom: Optional[str]) -> Dict[st
         if hits > best_hits:
             best_hits = hits
             best = mode
-    return best or (modes[0] if modes else {})
+    if best is not None:
+        return best
+
+    by_id = {str(m.get("id") or ""): m for m in modes}
+    if any(k in combined for k in ("بتتلم", "تلمت", "بتبرد بسرع", "ضعيفه في شغل", "ضعيفة في شغل", "بتعجن")):
+        return {
+            "id": "rapid_dulling",
+            "likely_causes_ar": [
+                "سرعة دوران عالية مع مشي بطيء (البنطة بتمسح وتحتك بدل ما تقطع فالحرارة بتتلم الحد القاطع)",
+                "استخدام بنطة غير مناسبة للخامة (مثلاً صلب على MDF بدل كربيد مصمت، أو سن عدل بدل حلزوني/داون كت)",
+                "وجود شوائب أو غراء أو رمال في اللوح",
+            ],
+            "diagnostic_questions_ar": [
+                "الخامة إيه بالظبط (MDF سادة ولا ملبس قشرة ولا خشب طبيعي)، ونوع البنطة اللي شغال بيها إيه، وهل الرايش بيطلع بودرة ولا قشور؟",
+            ],
+            "fixes_ar": [
+                "موازنة سرعة الدوران مع المشي بحيث يطلع الرايش قشور مش بودرة.",
+                "استخدام كربيد مصمت للـ MDF (أو داون كت/ضغطي للملبس قشرة)، ولو الحد القاطع تلم بسيط ممكن تتسن في المصنع.",
+            ],
+            "upsell_collet": False,
+        }
+    if any(k in combined for k in ("رعش", "اهتزاز", "مش نضيف", "ريج", "تموج", "تنسيل", "تشليع", "بتصفر")):
+        if "rough_surface_chatter" in by_id:
+            return by_id["rough_surface_chatter"]
+    if any(k in combined for k in ("بتكسر", "بتتكسر", "اتكسر", "قطم", "مش بتستحمل", "مبتستحملش")):
+        if "carbide_snap" in by_id:
+            return by_id["carbide_snap"]
+    return modes[0] if modes else {}
 
 
 def _build_company_fast_path(
@@ -2443,8 +2496,10 @@ class CoreEngine:
                 if not already_confirmed.get("family_code") and cat_it.get("family_code"):
                     already_confirmed["family_code"] = str(cat_it["family_code"])
 
+        is_tb_complaint = _is_non_emergency_troubleshooting_complaint(message)
+
         # Reset troubleshooting turn counter on normal product / quotation / company turns
-        if guarded_out.intent in (
+        if (not is_tb_complaint) and guarded_out.intent in (
             "direct_product",
             "recommendation_incomplete",
             "recommendation_confused",
@@ -2620,7 +2675,7 @@ class CoreEngine:
             )
 
         # 5. Troubleshooting & Safety Escalation (Stateful + SKU Grounded + Fast Human Handoff)
-        if guarded_out.intent == "troubleshooting":
+        if guarded_out.intent == "troubleshooting" or is_tb_complaint:
             is_safety = _detect_safety_trigger(message, guarded_out.troubleshooting_symptom)
             mode = _match_troubleshooting_mode(message, guarded_out.troubleshooting_symptom)
             if is_safety:
@@ -2679,8 +2734,10 @@ class CoreEngine:
                 DialogDecision(
                     action="troubleshooting_reply",
                     dialog_rule_fired=f"troubleshooting_{mode.get('id', 'general')}",
+                    grouped_variants=[],
                     troubleshooting_snippet=mode,
                     already_confirmed_specs=already_confirmed,
+                    active_skill="troubleshooting_deep",
                 ),
                 [],
                 None,
