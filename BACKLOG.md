@@ -32,3 +32,11 @@
 
 ## Resolved in `v1.2`–`v1.3`
 - [x] **Diameter & shank listing on browse/repeat (`"عندك أقطار إيه"`):** Handled deterministically via depth-aware `browse_escape_or_anti_repeat_fast_path`.
+
+
+## v1.4.5 Real-WA Replay Findings
+- **[P1] `WA_R15`:** `"في سن بنط حضرتك"` hijacked by `chitchat_greeting_fast_path` instead of routing to `company_resharpening_fast_path`.
+- **[P1] `WA_R13` T2:** Collet shorthand `"12 /32"` misparsed as ambiguous (`ER12 vs ER32`) instead of bore `12 mm` + `ER32`.
+- **[P2] `WA_R01`:** Multi-bore collet request missing `ER` dumps all ER series instead of asking `ER` first.
+- **[P2] `WA_R17`:** Multi-size profile bit ask (`مقاس 20 ومقاس 16`) skips `profile_bits` skill and dual image attachments.
+- **[P3] `WA_R05`:** Diameter-free length price comparison (`22 vs 17`) triggers generic catalog search.
