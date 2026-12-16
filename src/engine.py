@@ -165,11 +165,11 @@ WORKSHOP_RESHARPENING_RE = re.compile(
     re.IGNORECASE,
 )
 WORKSHOP_BIT_SHORTENING_RE = re.compile(
-    r"(?:تقصير|بتقصرو?ا?|تقصرو?ا?|تقصّر|\bshorten\w*)",
+    r"(?:تقصير|بتقصرو?ا?|تقصرو?ا?|تقصّر|[أا]قصر(?:ها|هم|ه)?|نقصر(?:ها|هم)?|تتقصر|يتقصر|\bshorten\w*)",
     re.IGNORECASE,
 )
 WORKSHOP_CUSTOM_MFG_RE = re.compile(
-    r"(?:تصنيع(?:\s+مخصوص)?|بتصنعو?ا?|تصنعو?ا?|عمول[ةه]|تفصيل\s+بنط|مخصوص\s+من\s+عمود|\bcustom\s+manufactur\w*)",
+    r"(?:تصنيع(?:\s+مخصوص)?|بتصنعو?ا?|تصنعو?ا?|عمول[ةه]|تفصيل(?:\s+بنط[ةه]?)?|مخصوص\s+من\s+عمود|\bcustom\s+manufactur\w*)",
     re.IGNORECASE,
 )
 WORKSHOP_SHIPPING_RE = re.compile(
@@ -512,10 +512,23 @@ def _detect_profile_intent_and_group(
     fam = (item.family_code or "").upper() if item else ""
     if fam in TOOL_HOLDING_FAMILIES:
         return False, None, False
+    # Protect 3D carving (TBN / BN / carving_3d / أويمة / بارز وغائر / 3D) from being hijacked by profile_bits
+    # even when "ضلفة باب" appears in the customer message!
+    if any(
+        str(it.family_code or "").upper() in ("TBN", "BN", "FBN", "RBN")
+        or str(it.operation or "").lower() == "carving_3d"
+        for it in items
+    ):
+        return False, None, False
     if item and item.exact_sku and item.exact_sku.upper() not in load_profile_index_by_sku():
         return False, None, False
 
     norm = _norm_ar_profile(message)
+    if any(
+        w in norm
+        for w in ("اويمه", "اويمة", "بارز وغائر", "بارز وغاءر", "3d", "ثري دي", "ثرى دى", "نحت ثلاثي", "حفر ثلاثي")
+    ):
+        return False, None, False
     if any(w in norm for w in ("الومنيوم", "المونيوم", "الومنتال", "اليمنتال", "كلادينج")):
         return False, None, False
     if any(w in norm for w in ("كولت", "صامول", "تطويل", "اندميل", "اند ميل", "بول نوز", "بولنوز", "مبرد")):
@@ -872,6 +885,69 @@ def _is_marble_dry_cutting_ask(
     return any(w in norm for w in DRY_CUTTING_KEYWORDS)
 
 
+def _is_wet_marble_granite_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+    confirmed: Dict[str, Any],
+) -> bool:
+    """
+    True when customer asks for marble/granite/stone cutting/drilling WITHOUT dry-cutting cues.
+    Dry asks (ناشف / بدون مية) stay on marble_dry_cutting_guard_fast_path.
+    Regular wood/metal drilling returns False.
+    """
+    if _is_marble_dry_cutting_ask(message, items, confirmed):
+        return False
+    norm = normalize_digits(message or "").lower()
+    has_stone_text = any(w in norm for w in MARBLE_STONE_KEYWORDS)
+    has_stone_spec = bool(
+        str(confirmed.get("workpiece") or "").lower() in STONE_WORKPIECES
+        or any(
+            str(it.workpiece or "").lower() in STONE_WORKPIECES
+            or str(it.family_code or "").upper() == "M&G_TOOL"
+            for it in items
+        )
+    )
+    return has_stone_text or has_stone_spec
+
+
+COMPOUND_TECHNICAL_QUESTION_CUES = (
+    "وبالمناسبة",
+    "وبالمناسبه",
+    "بالمناسبة",
+    "بالمناسبه",
+    "ينفع أشتغل بيها",
+    "ينفع اشتغل بيها",
+    "أشتغل بيها ولا",
+    "اشتغل بيها ولا",
+    "ولا محتاج بنطة تانية",
+    "ولا محتاج بنطه تانيه",
+    "ولا لازم بنطة تانية",
+    "ولا لازم بنطه تانيه",
+    "أويمة 3d",
+    "اويمة 3d",
+    "اويمه 3d",
+    "بارز وغائر",
+)
+
+
+def _has_compound_technical_question(message: str) -> bool:
+    """True when a confirmation turn ALSO asks a separate technical/capability question (wa_2363icv T4)."""
+    norm = normalize_digits(message or "").lower()
+    return any(c in norm for c in COMPOUND_TECHNICAL_QUESTION_CUES)
+
+
+CNC_MACHINE_SALE_RE = re.compile(
+    r"(?:بتبيعو?ا?|عندكم|عندك|موجود|اسعار|أسعار|سعر).*(?:مكن(?:[ةه])?\s*(?:راوتر|cnc)|ماكين[ةه]\s*(?:راوتر|cnc)|راوتر\s*cnc)",
+    re.IGNORECASE,
+)
+
+
+def _is_cnc_machine_sale_inquiry(message: str) -> bool:
+    """True when customer asks to buy a CNC router machine (out of catalog)."""
+    norm = normalize_digits(message or "").lower()
+    return bool(CNC_MACHINE_SALE_RE.search(norm))
+
+
 def _is_cladding_90_bending_ask(
     message: str,
     items: Sequence[RequestedItemSpec],
@@ -985,7 +1061,30 @@ def _is_pure_collet_technical_qa(message: str, guarded_out: ReaderOutput) -> boo
         return False
     if guarded_out.quantity is not None or guarded_out.wants_price or guarded_out.wants_images:
         return False
-    if any(b in norm for b in ("عاوز", "عايز", "محتاج", "بكام", "سعر", "سعرها", "سعره", "عندكم", "عندك", "هات")):
+    if any(it.quantity is not None and it.quantity > 0 for it in guarded_out.items):
+        return False
+    if any(
+        b in norm
+        for b in (
+            "عاوز",
+            "عايز",
+            "محتاج",
+            "بكام",
+            "سعر",
+            "سعرها",
+            "سعره",
+            "عندكم",
+            "عندك",
+            "هات",
+            "هاخد",
+            "زودلي",
+            "زود",
+            "ضيف",
+            "أضف",
+            "اضف",
+            "ابعتلي",
+        )
+    ) or bool(re.search(r"عايز\s+\d+", norm)):
         return False
     # Case A: 0.008 vs standard collet conceptual comparison
     if any(t in norm for t in COLLET_QA_TRIGGERS) and (
@@ -1142,6 +1241,17 @@ def _select_once_per_session_fact(
             known_depth = float(d)
 
     candidates: List[Tuple[str, str]] = []
+    active_fams = {str(it.family_code or "").upper() for it in guarded_out.items if it.family_code}
+    if "M&G_TOOL" in active_fams or (
+        any(str(it.workpiece or "").lower() in STONE_WORKPIECES for it in guarded_out.items)
+        and not _is_marble_dry_cutting_ask(message, guarded_out.items, {})
+    ):
+        candidates.append(
+            (
+                "marble_wet_cooling_mandatory",
+                "تنبيه مهم: بنط الرخام والجرانيت الألمظ لازم تشتغل بتبريد مية مستمر 100% طول الشغل عشان الحرارة متحرقش الألماظ وتبوظ البنطة.",
+            )
+        )
     if _is_cladding_90_bending_ask(message, guarded_out.items):
         candidates.append(
             (
@@ -1214,6 +1324,21 @@ def _is_explicit_comparison_question(message: str) -> bool:
     )
 
 
+BEFORE_QUOTATION_PHRASES = (
+    "قبل عرض السعر",
+    "قبل عرض سعر",
+    "قبل الفاتورة",
+    "قبل الفاتوره",
+)
+
+
+def _strip_before_quotation_phrases(norm_text: str) -> str:
+    cleaned = norm_text
+    for phrase in BEFORE_QUOTATION_PHRASES:
+        cleaned = cleaned.replace(phrase, " ")
+    return cleaned
+
+
 def _is_product_availability_or_price_question(
     message: str,
     guarded_out: ReaderOutput,
@@ -1223,8 +1348,9 @@ def _is_product_availability_or_price_question(
     if _has_new_customer_info(guarded_out.customer_info, state.customer_info):
         return False
     norm = normalize_digits(message or "").lower()
+    cleaned_norm = _strip_before_quotation_phrases(norm)
     if any(
-        kw in norm
+        kw in cleaned_norm
         for kw in ("عرض سعر", "عرض السعر", "فاتورة", "فاتوره", "سجل الاوردر", "سجل الأوردر", "أأكد", "اكد")
     ):
         return False
@@ -1236,17 +1362,90 @@ def _is_product_availability_or_price_question(
     return asks_avail_or_price
 
 
+def _is_explicit_quotation_or_additive_order(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> bool:
+    """True when the customer explicitly requests a quotation/invoice or adds to cart with order/customer info."""
+    norm = normalize_digits(message or "").lower()
+    cleaned_norm = _strip_before_quotation_phrases(norm)
+    has_quote_kw = any(
+        kw in cleaned_norm
+        for kw in ("عرض سعر", "عرض السعر", "فاتورة", "فاتوره", "سجل الاوردر", "سجل الأوردر")
+    )
+    if has_quote_kw:
+        return True
+    has_new_cust = _has_new_customer_info(guarded_out.customer_info, state.customer_info)
+    if has_new_cust and (
+        bool(state.quotation_cart)
+        or bool(state.displayed_products)
+        or state.last_resolved_product is not None
+    ):
+        return True
+    return False
+
+
+SELECTION_CONFIRM_VERBS = (
+    "هاخد",
+    "هات",
+    "عايز",
+    "عاوز",
+    "محتاج",
+    "اختار",
+    "أختار",
+    "ضيف",
+    "أضف",
+    "اضف",
+    "زود",
+    "اعمللي",
+    "ابعتلي عرض",
+)
+
+
+def _has_selection_verb(message: str) -> bool:
+    norm = normalize_digits(message or "").lower()
+    return any(v in norm for v in SELECTION_CONFIRM_VERBS)
+
+
+ADDITIVE_CART_CUES = (
+    "ضيف",
+    "أضف",
+    "اضف",
+    "زود",
+    "كمان",
+    "معاهم",
+    "عليهم",
+    "على ال",
+    "على الفاتور",
+    "على عرض",
+)
+
+
+def _has_additive_cart_cue(message: str) -> bool:
+    norm = normalize_digits(message or "").lower()
+    return any(c in norm for c in ADDITIVE_CART_CUES)
+
+
 def _has_new_addon_items_vs_displayed(
     message: str,
     guarded_out: ReaderOutput,
     state: SessionState,
 ) -> bool:
     """
-    True when displayed_products exist AND the customer turn introduces a new item/family
-    not represented in the currently displayed items (e.g., confirming a cutting bit AND
-    adding a collet/nut/ER20/ER25 in the same turn).
+    True when displayed_products exist AND the customer turn confirms/references a displayed item
+    while introducing a new addon item/family (e.g., confirming a cutting bit AND adding a
+    collet/nut/ER20/ER25 in the same turn).
+    NEVER fires on a topic switch or a standalone availability/price query ("عندكم مفتاح ربط ER25؟ وبكام؟").
     """
-    if not state.displayed_products:
+    if not state.displayed_products or guarded_out.topic_switch:
+        return False
+    if _is_product_availability_or_price_question(message, guarded_out, state) and not (
+        guarded_out.referenced_displayed_positions
+        or guarded_out.referenced_attributes
+        or guarded_out.quantity
+        or _has_selection_verb(message)
+    ):
         return False
     disp_fams = {str(p.family_code or "").upper() for p in state.displayed_products if p.family_code}
     disp_has_th = bool(disp_fams & TOOL_HOLDING_FAMILIES)
@@ -1352,14 +1551,19 @@ def _compute_fast_path_precedence(
         if state.last_resolved_product
         else ""
     )
+    disp_fams = {
+        str(p.family_code or "").upper()
+        for p in state.displayed_products
+        if p.family_code
+    }
+    known_fams = cart_fams | disp_fams | ({resolved_fam} if resolved_fam else set())
     has_unresolved_new_items = (
         not has_new_cust
         and not state.pending_quotation_confirmation
         and (
             has_addons
             or any(
-                str(it.family_code or "").upper() not in cart_fams
-                and str(it.family_code or "").upper() != resolved_fam
+                str(it.family_code or "").upper() not in known_fams
                 for it in guarded_out.items
                 if it.family_code
             )
@@ -1518,6 +1722,7 @@ def apply_number_and_unit_guard(
         # Merge prior confirmed specs without letting inferred overwrite explicit
         if state and state.confirmed_specs and not guarded.topic_switch:
             cs = state.confirmed_specs
+            item_fam_u = str(item.family_code or "").upper()
             for fld in (
                 "family_code",
                 "tool_material",
@@ -1534,6 +1739,8 @@ def apply_number_and_unit_guard(
                 "er_series",
                 "board_thickness_mm",
             ):
+                if fld == "er_series" and item_fam_u not in TOOL_HOLDING_FAMILIES:
+                    continue
                 cur_val = getattr(item, fld, None)
                 cur_src = item.field_sources.get(fld)
                 prev_val = getattr(cs, fld, None)
@@ -2198,9 +2405,148 @@ class SoftCatalogMatcher:
         return filtered[:top_k]
 
 
+CHEAPEST_SELECTION_PHRASES = (
+    "أرخص واحدة",
+    "ارخص واحدة",
+    "أرخص واحده",
+    "ارخص واحده",
+    "أرخص واحد",
+    "ارخص واحد",
+    "الأرخص",
+    "الارخص",
+)
+
+
+PRECISION_VARIANT_WORDS = (
+    "0.008",
+    "دقة",
+    "دقه",
+    "دقيقة",
+    "دقيقه",
+    "الدقيقة",
+    "الدقيقه",
+)
+
+
+def _select_displayed_by_descriptors(
+    message: str,
+    displayed: Sequence[DisplayedProduct],
+) -> List[DisplayedProduct]:
+    """
+    Deterministically match displayed products from natural Arabic variant/material/shape selectors:
+    - cheapest displayed bit ("أرخص واحدة" / "الأرخص")
+    - brazed carbide ("كربيد ملحوم" / "فيديا") vs solid carbide vs HSS
+    - 0.008 precision collet vs standard collet
+    - hex nut ("السداسية" / "السداسبة") vs slotted/round nut
+    - spanner ("المفتاح") or cladding V-bit ("الكلادينج")
+    """
+    if not displayed or not message:
+        return []
+    norm = normalize_digits(message).lower()
+    selected: List[DisplayedProduct] = []
+    seen_skus: Set[str] = set()
+
+    def _add_unique(prods: Sequence[DisplayedProduct]) -> None:
+        for p in prods:
+            k = p.sku.strip().upper()
+            if k not in seen_skus:
+                seen_skus.add(k)
+                selected.append(p)
+
+    # 1. Cheapest displayed bit ("هاخد 3 قطع من أرخص واحدة") — never fire on price objections!
+    if (not _is_price_objection_asking_cheaper(message)) and any(
+        ph in norm for ph in CHEAPEST_SELECTION_PHRASES
+    ):
+        non_th = [
+            p for p in displayed
+            if str(p.family_code or "").upper() not in TOOL_HOLDING_FAMILIES and p.price_egp is not None
+        ]
+        pool = non_th or [p for p in displayed if p.price_egp is not None]
+        if pool:
+            cheapest = min(pool, key=lambda p: (float(p.price_egp or 1e9), p.position))
+            _add_unique([cheapest])
+
+    # 2. Cutting bit material selectors (brazed CW/TCT, solid carbide C, HSS)
+    cutting_disp = [
+        p for p in displayed
+        if str(p.family_code or "").upper() not in TOOL_HOLDING_FAMILIES
+    ]
+    if cutting_disp:
+        if any(w in norm for w in ("كربيد ملحوم", "ملحوم", "ملحومة", "ملحومه", "فيديا", "tct", "cw")):
+            brazed = [
+                p for p in cutting_disp
+                if str(p.material_code or "").upper() in ("CW", "TCT")
+            ]
+            if brazed:
+                _add_unique([brazed[0]])
+        elif any(w in norm for w in ("كربيد مصمت", "مصمت")):
+            solid = [
+                p for p in cutting_disp
+                if str(p.material_code or "").upper() == "C"
+            ]
+            if solid:
+                _add_unique([solid[0]])
+        elif ("كلادينج" in norm or "الكلادينج" in norm) and any(
+            str(p.family_code or "").upper() in ("ALV", "V") for p in cutting_disp
+        ):
+            alv_disp = [p for p in cutting_disp if str(p.family_code or "").upper() in ("ALV", "V")]
+            if alv_disp:
+                _add_unique([alv_disp[0]])
+
+    # 3. Collet precision selector ("الكولت دقة 0.008" / "العادي")
+    collet_disp = [p for p in displayed if str(p.family_code or "").upper() == "COLLET"]
+    wants_prec = any(w in norm for w in PRECISION_VARIANT_WORDS)
+    if collet_disp:
+        if "0.008" in norm or (wants_prec and ("كولت" in norm or len(displayed) == len(collet_disp))):
+            prec_c = [p for p in collet_disp if "0.008" in str(p.item_name or "")]
+            if prec_c:
+                _add_unique([prec_c[0]])
+        elif ("كولت" in norm or len(displayed) == len(collet_disp)) and any(
+            w in norm for w in ("عادي", "عادية", "عاديه", "العادي")
+        ):
+            std_c = [p for p in collet_disp if "0.008" not in str(p.item_name or "")]
+            if std_c:
+                _add_unique([std_c[0]])
+
+    # 4. Nut shape & precision selector ("الصامولة السداسية" / typo "السداسبة" / "الصامولة الدقيقة 0.008" / "المشقوقة")
+    nut_disp = [p for p in displayed if str(p.family_code or "").upper() == "NUT"]
+    if nut_disp:
+        if any(w in norm for w in ("سداس", "مسدس", "hex", "-hn")):
+            hn_nuts = [p for p in nut_disp if "-HN" in str(p.item_name or "").upper()]
+            if hn_nuts:
+                if wants_prec:
+                    hn_prec = [p for p in hn_nuts if "0.008" in str(p.item_name or "")]
+                    _add_unique([hn_prec[0] if hn_prec else hn_nuts[0]])
+                else:
+                    hn_std = [p for p in hn_nuts if "0.008" not in str(p.item_name or "")]
+                    _add_unique([hn_std[0] if hn_std else hn_nuts[0]])
+        elif any(w in norm for w in ("مشقوق", "دائر", "slotted", "-sn")):
+            sn_nuts = [p for p in nut_disp if "-SN" in str(p.item_name or "").upper()]
+            if sn_nuts:
+                _add_unique([sn_nuts[0]])
+        elif ("صامول" in norm or len(displayed) == len(nut_disp)) and wants_prec:
+            prec_n = [p for p in nut_disp if "0.008" in str(p.item_name or "")]
+            if prec_n:
+                _add_unique([prec_n[0]])
+        elif ("صامول" in norm or len(displayed) == len(nut_disp)) and any(
+            w in norm for w in ("عادي", "عادية", "عاديه", "العادية", "العاديه")
+        ):
+            std_n = [p for p in nut_disp if "0.008" not in str(p.item_name or "")]
+            if std_n:
+                _add_unique([std_n[0]])
+
+    # 5. Spanner selector ("المفتاح" / "مفتاح ربط")
+    spanner_disp = [p for p in displayed if str(p.family_code or "").upper() == "SPANNER"]
+    if spanner_disp and any(w in norm for w in ("المفتاح", "مفتاح ربط", "مفتاح صامول", "مفتاح كولت")):
+        _add_unique([spanner_disp[0]])
+
+    return selected
+
+
 def resolve_displayed_references(
     reader_out: ReaderOutput,
     displayed: Sequence[DisplayedProduct],
+    message: str = "",
 ) -> Tuple[List[DisplayedProduct], bool]:
     """
     Reference Resolver: runs BEFORE any new catalog search.
@@ -2214,7 +2560,28 @@ def resolve_displayed_references(
         pos_set = set(reader_out.referenced_displayed_positions)
         matched = [p for p in displayed if p.position in pos_set]
         if matched:
+            # Allow descriptor / standard-vs-precision narrowing when multi-position ref maps to 2+ items
+            # (NEVER narrow on comparison questions like "ايه الفرق بينهم"!)
+            if len(matched) >= 2 and message and not _is_explicit_comparison_question(message):
+                narrowed = _select_displayed_by_descriptors(message, matched)
+                if narrowed:
+                    return narrowed, False
+                fams = {str(p.family_code or "").upper() for p in matched}
+                if len(matched) == 2 and len(fams) == 1 and next(iter(fams)) in ("NUT", "COLLET"):
+                    prec_items = [p for p in matched if "0.008" in str(p.item_name or "")]
+                    std_items = [p for p in matched if "0.008" not in str(p.item_name or "")]
+                    if len(prec_items) == 1 and len(std_items) == 1:
+                        norm_m = normalize_digits(message).lower()
+                        if any(w in norm_m for w in PRECISION_VARIANT_WORDS):
+                            return prec_items, False
+                        return std_items, False
             return matched, False
+
+    # 1b. Natural Arabic variant/material/cheapest selectors from customer message
+    if message:
+        desc_matched = _select_displayed_by_descriptors(message, displayed)
+        if desc_matched:
+            return desc_matched, False
 
     # 2. Attribute matching against displayed_products ("بكام البنطة ال 6 ملي سلاح 25 وصورها")
     attrs = dict(reader_out.referenced_attributes or {})
@@ -2229,7 +2596,7 @@ def resolve_displayed_references(
                 if cf and cf not in TOOL_HOLDING_FAMILIES:
                     it0 = cand_it
                     break
-        for k in ("ced_mm", "cel_mm", "shank_d_mm", "oal_mm", "family_code"):
+        for k in ("ced_mm", "cel_mm", "shank_d_mm", "oal_mm", "family_code", "tool_material"):
             v = getattr(it0, k, None)
             if v is not None and it0.field_sources.get(k) == "explicit":
                 attrs[k] = v
@@ -2240,6 +2607,19 @@ def resolve_displayed_references(
             ok = True
             for k, v in attrs.items():
                 if v is None:
+                    continue
+                if k == "tool_material":
+                    pv = p.material_code or p.specs.get("tool_material")
+                    if not pv:
+                        ok = False
+                        break
+                    vu = str(v).upper()
+                    pvu = str(pv).upper()
+                    if vu in ("CW", "TCT") and pvu in ("CW", "TCT"):
+                        continue
+                    if pvu != vu:
+                        ok = False
+                        break
                     continue
                 pv = p.specs.get(k)
                 if pv is None:
@@ -2730,7 +3110,15 @@ def _detect_workshop_service_topics(message: str, reader_out: ReaderOutput) -> L
     is_single_flute_only = bool(re.search(r"(?:سن\s+واحد|1\s*سن|سن\s*1)", text)) and not bool(
         re.search(r"(?:سن\s+(?:ال)?بنط|سن\s+للبنط|إعادة\s+سن|اعاد[ةه]\s+سن|شحذ|تسنين|\bresharpen\w*)", text, re.IGNORECASE)
     )
-    if (not is_single_flute_only) and (topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text)):
+    # Detect dull bits needing factory resharpening ("5 بنط كربيد متلمين") without catching troubleshooting complaints ("بتتلم بسرعة")
+    has_dull_bits_for_resharp = bool(
+        re.search(r"(?:متلم(?:ين|[ةه])?)", text)
+        and not _is_non_emergency_troubleshooting_complaint(message)
+        and any(w in text for w in ("مصنع", "المصنع", "بتعملوا", "تعملوا", "أقصر", "اقصر", "تقصير", "سن", "بنط"))
+    )
+    if (not is_single_flute_only) and (
+        topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text) or has_dull_bits_for_resharp
+    ):
         _add("resharpening")
     if topic in ("bit_shortening", "shortening") or WORKSHOP_BIT_SHORTENING_RE.search(text):
         _add("bit_shortening")
@@ -2912,6 +3300,164 @@ def _compute_state_diff(before: SessionState, after: SessionState) -> Dict[str, 
     if b_skus != a_skus:
         diff["displayed_skus"] = {"from": b_skus, "to": a_skus}
     return diff
+
+
+def _format_cart_item_label(prod: DisplayedProduct) -> str:
+    """Build a concise, customer-facing Arabic label for a quotation cart item (zero internal SKU codes)."""
+    fam = str(prod.family_code or "").upper()
+    name_u = str(prod.item_name or "").upper()
+    er_s = prod.specs.get("er_series") or _extract_er_series(prod.item_name or "")
+    if fam in TOOL_HOLDING_FAMILIES:
+        lbl = prod.family_name_ar or FAMILY_SHORT_AR.get(fam, fam)
+        if er_s and str(er_s).upper() not in lbl.upper():
+            lbl = f"{lbl} {str(er_s).upper()}"
+        if fam == "COLLET" and prod.specs.get("shank_d_mm") is not None:
+            lbl += f" مقاس {_fmt_num(prod.specs.get('shank_d_mm'))} مم"
+        if fam == "NUT":
+            if "-HN" in name_u and "سداس" not in lbl:
+                lbl += " سداسية"
+            elif "-SN" in name_u and "دائر" not in lbl:
+                lbl += " دائرية"
+        if "0.008" in name_u and "0.008" not in lbl:
+            lbl += " دقة 0.008"
+        return lbl.strip()
+
+    ced_s = _fmt_num(prod.specs.get("ced_mm"))
+    sh_s = _fmt_num(prod.specs.get("shank_d_mm"))
+    cel_s = _fmt_num(prod.specs.get("cel_mm"))
+    lbl = f"{prod.family_name_ar}"
+    if ced_s:
+        lbl += f" {ced_s} مم"
+    if sh_s:
+        lbl += f" كعب {sh_s}"
+    if cel_s:
+        lbl += f" سلاح {cel_s}"
+    return lbl.strip()
+
+
+def _upsert_cart_item(
+    state: SessionState,
+    prod: Optional[DisplayedProduct],
+    qty: int,
+) -> Optional[CartItem]:
+    """
+    SKU-keyed cumulative ledger upsert for SessionState.quotation_cart:
+    - If SKU already exists in cart, update qty & line_total IN PLACE (no duplicate rows).
+    - If SKU is new, append it WITHOUT wiping previously confirmed SKUs.
+    """
+    if prod is None or qty is None or int(qty) <= 0:
+        return None
+    sku_u = str(prod.sku or "").strip().upper()
+    if not sku_u:
+        return None
+    unit_p = float(prod.price_egp or 0.0)
+    for existing in state.quotation_cart:
+        if existing.sku.strip().upper() == sku_u:
+            existing.qty = int(qty)
+            if unit_p > 0:
+                existing.unit_price = unit_p
+            existing.line_total = round(existing.qty * existing.unit_price, 2)
+            return existing
+    new_item = CartItem(
+        sku=prod.sku,
+        item_name=prod.item_name,
+        label_ar=_format_cart_item_label(prod),
+        qty=int(qty),
+        unit_price=unit_p,
+        line_total=round(int(qty) * unit_p, 2),
+    )
+    state.quotation_cart.append(new_item)
+    return new_item
+
+
+def _infer_isolated_qty_for_product(
+    prod: DisplayedProduct,
+    message: str,
+    guarded_out: ReaderOutput,
+    existing_cart: Sequence[CartItem],
+    *,
+    is_additive: bool,
+) -> Optional[int]:
+    """
+    Strict Quantity Isolation Guard: determine the quantity belonging ONLY to `prod`,
+    NEVER borrowing another item's quantity (e.g., never turn 1x ER32 nut into 3x,
+    and never borrow 4x aluminum bits onto 1x ER25 spanner or 1x cladding bit).
+    """
+    norm = normalize_digits(message or "").lower()
+    prod_fam = str(prod.family_code or "").upper()
+    is_th = prod_fam in TOOL_HOLDING_FAMILIES
+    existing_qtys = {c.qty for c in existing_cart}
+
+    if is_additive:
+        if prod_fam == "SPANNER" and any(w in norm for w in ("المفتاح", "مفتاح ربط", "مفتاح صامول")):
+            m_sp = re.search(r"(\d+)\s*(?:مفتاح|مفاتيح)", norm)
+            return int(m_sp.group(1)) if m_sp else 1
+        if prod_fam == "NUT" and any(w in norm for w in ("الصامولة", "الصاموله", "صامولة", "صاموله")):
+            m_n = re.search(r"(\d+)\s*(?:صامول|صواميل)", norm)
+            return int(m_n.group(1)) if m_n else 1
+        if prod_fam == "COLLET" and any(w in norm for w in ("الكولت", "كولت")):
+            m_c = re.search(r"(\d+)\s*(?:كولت|كواليت)", norm)
+            return int(m_c.group(1)) if m_c else 1
+        if any(w in norm for w in ("واحدة منها", "واحده منها", "ضيف واحدة", "ضيف واحده", "قطعة واحدة", "قطعه واحده")):
+            return 1
+        if prod_fam in ("ALV", "V") and ("كلادينج" in norm or "الكلادينج" in norm):
+            m_cl = re.search(r"(\d+)\s*(?:بنط[ةه]?\s*(?:ال)?كلادينج|كلادينج)", norm)
+            if m_cl:
+                return int(m_cl.group(1))
+            return 1
+
+    # Check if an explicit RequestedItemSpec matches this product's family with its own quantity
+    for it in guarded_out.items:
+        it_fam = str(it.family_code or "").upper()
+        if it_fam and (it_fam == prod_fam or prod_fam in FAMILY_COMPATIBILITY.get(it_fam, {it_fam})):
+            if it.quantity and it.quantity > 0:
+                if is_additive and is_th and it.quantity in existing_qtys and not re.search(
+                    rf"\b{it.quantity}\s*(?:كولت|صامول|مفتاح|تطويل)", norm
+                ):
+                    return 1
+                return int(it.quantity)
+
+    if is_additive:
+        return 1
+
+    if guarded_out.quantity and guarded_out.quantity > 0:
+        if is_th and existing_cart and not re.search(
+            rf"\b{guarded_out.quantity}\s*(?:كولت|صامول|مفتاح|تطويل)", norm
+        ):
+            return 1
+        return int(guarded_out.quantity)
+    return None
+
+
+def _is_cart_item_targeted_for_qty_update(
+    cart_item: CartItem,
+    message: str,
+    guarded_out: ReaderOutput,
+    cat_by_sku: Dict[str, Dict[str, Any]],
+) -> bool:
+    """
+    True ONLY when the turn's quantity clearly targets `cart_item`'s family/SKU
+    (Strict Quantity Isolation Guard: prevents '3 بنط' from updating an ER32 NUT!).
+    """
+    norm = normalize_digits(message or "").lower()
+    c_fam = str((cat_by_sku.get(cart_item.sku.upper()) or {}).get("family_code") or "").upper()
+    if c_fam in TOOL_HOLDING_FAMILIES:
+        if c_fam == "NUT":
+            return any(w in norm for w in ("صامول", "صواميل"))
+        if c_fam == "COLLET":
+            return any(w in norm for w in ("كولت", "كواليت"))
+        if c_fam == "SPANNER":
+            return any(w in norm for w in ("مفتاح", "مفاتيح"))
+        if c_fam == "EXT_HOLDER":
+            return "تطويل" in norm
+        return False
+
+    if any(w in norm for w in ("كلادينج", "الكلادينج")) and c_fam not in ("ALV", "V"):
+        return False
+    req_fams = {str(it.family_code or "").upper() for it in guarded_out.items if it.family_code}
+    if req_fams and all(rf in TOOL_HOLDING_FAMILIES for rf in req_fams):
+        return False
+    return True
 
 
 class CoreEngine:
@@ -3194,7 +3740,7 @@ class CoreEngine:
     ) -> DialogDecision:
         """
         Phase 4 Controlled Draft Quotation Workflow (100% deterministic Python totals & ERP writes):
-        - Auto-populates quotation_cart from SessionState.last_resolved_product + qty
+        - Cumulative SKU-keyed quotation_cart ledger across turns (never drops confirmed items or mixes quantities!)
         - Collects missing customer_info (full_name, phone, address) in 1 message
         - Shows concise Draft Summary + Python grand total + secondary answers + explicit confirmation ask
         - Creates ERPNext Draft ONLY (docstatus = 0) AFTER explicit confirmation with SessionState idempotency
@@ -3223,39 +3769,145 @@ class CoreEngine:
                 },
             )
 
-        # 2. Auto-populate quotation_cart from last resolved displayed product + confirmed qty
+        # 2. Cumulative SKU-Keyed Quotation Cart Resolution & Merge (Strict Quantity Isolation Guard)
+        cat_by_sku = load_catalog_by_sku()
+        is_additive = _has_additive_cart_cue(message)
         qty_override = guarded_out.quantity
+        matched_disp, _ = resolve_displayed_references(
+            guarded_out, state.displayed_products, message=message
+        )
+
         if not state.quotation_cart:
-            src_prod = state.last_resolved_product or (
-                state.displayed_products[0] if len(state.displayed_products) == 1 else None
-            )
-            qty = qty_override or state.last_confirmed_qty
-            if src_prod and qty and qty > 0:
-                unit_p = float(src_prod.price_egp or 0.0)
-                ced_s = _fmt_num(src_prod.specs.get("ced_mm"))
-                sh_s = _fmt_num(src_prod.specs.get("shank_d_mm"))
-                cel_s = _fmt_num(src_prod.specs.get("cel_mm"))
-                lbl = f"{src_prod.family_name_ar}"
-                if ced_s:
-                    lbl += f" {ced_s} مم"
-                if sh_s:
-                    lbl += f" كعب {sh_s}"
-                if cel_s:
-                    lbl += f" سلاح {cel_s}"
-                state.quotation_cart = [
-                    CartItem(
-                        sku=src_prod.sku,
-                        item_name=src_prod.item_name,
-                        label_ar=lbl,
-                        qty=int(qty),
-                        unit_price=unit_p,
-                        line_total=round(int(qty) * unit_p, 2),
+            if len(matched_disp) == 1:
+                m_qty = (
+                    _infer_isolated_qty_for_product(
+                        matched_disp[0], message, guarded_out, state.quotation_cart, is_additive=is_additive
+                    )
+                    or state.last_confirmed_qty
+                )
+                if m_qty and m_qty > 0:
+                    _upsert_cart_item(state, matched_disp[0], int(m_qty))
+                    state.last_resolved_product = matched_disp[0]
+                    state.last_confirmed_qty = int(m_qty)
+            elif len(matched_disp) >= 2 and len({p.family_code for p in matched_disp}) == len(matched_disp):
+                for mp in matched_disp:
+                    mp_qty = _infer_isolated_qty_for_product(
+                        mp, message, guarded_out, state.quotation_cart, is_additive=is_additive
+                    )
+                    if not mp_qty:
+                        mp_qty = (
+                            state.last_confirmed_qty
+                            if (str(mp.family_code or "").upper() not in TOOL_HOLDING_FAMILIES and state.last_confirmed_qty)
+                            else 1
+                        )
+                    _upsert_cart_item(state, mp, int(mp_qty))
+            else:
+                src_prod = state.last_resolved_product or (
+                    state.displayed_products[0] if len(state.displayed_products) == 1 else None
+                )
+                qty = qty_override or state.last_confirmed_qty
+                if src_prod and qty and qty > 0:
+                    _upsert_cart_item(state, src_prod, int(qty))
+        else:
+            # Cart is ALREADY non-empty: preserve every existing SKU, add any newly referenced/displayed SKU(s),
+            # and NEVER overwrite an unrelated SKU's quantity!
+            cart_skus = {c.sku.strip().upper() for c in state.quotation_cart}
+            cart_fams = {
+                str((cat_by_sku.get(c.sku.upper()) or {}).get("family_code") or "").upper()
+                for c in state.quotation_cart
+            }
+            new_prods: List[DisplayedProduct] = [
+                p for p in matched_disp if p.sku.strip().upper() not in cart_skus
+            ]
+            if not new_prods and is_additive and state.displayed_products:
+                unadded_disp = [
+                    p
+                    for p in state.displayed_products
+                    if p.sku.strip().upper() not in cart_skus
+                    and str(p.family_code or "").upper() not in cart_fams
+                ]
+                if len(unadded_disp) == 1:
+                    new_prods = unadded_disp
+                elif len(unadded_disp) >= 2:
+                    det_th = _detect_all_tool_holding_families(message)
+                    req_new_fams = {
+                        str(it.family_code or "").upper()
+                        for it in guarded_out.items
+                        if it.family_code and str(it.family_code).upper() not in cart_fams
+                    } | (det_th - cart_fams)
+                    for rf in req_new_fams:
+                        cands_rf = [p for p in unadded_disp if str(p.family_code or "").upper() == rf]
+                        if len(cands_rf) == 1:
+                            new_prods.append(cands_rf[0])
+
+            # Live ERP fallback ONLY if an additive quotation turn explicitly names a new item family
+            # not present in cart OR displayed_products (and has enough spec to resolve uniquely).
+            if not new_prods and is_additive and guarded_out.items:
+                missing_specs = [
+                    it
+                    for it in guarded_out.items
+                    if it.family_code
+                    and str(it.family_code).upper() not in cart_fams
+                    and not any(
+                        str(p.family_code or "").upper() == str(it.family_code).upper()
+                        for p in state.displayed_products
+                    )
+                    and (
+                        it.er_series is not None
+                        or it.ced_mm is not None
+                        or it.exact_sku is not None
+                        or it.angle_deg is not None
                     )
                 ]
-        elif qty_override and qty_override > 0 and len(state.quotation_cart) == 1:
-            it = state.quotation_cart[0]
-            it.qty = int(qty_override)
-            it.line_total = round(it.qty * it.unit_price, 2)
+                if missing_specs:
+                    add_groups, add_err, _ = self.match_specs_with_live_erp(
+                        missing_specs, is_direct_exact_ask=True
+                    )
+                    if not add_err and add_groups:
+                        _, add_disp, _, _, _ = group_candidates(add_groups)
+                        by_fam: Dict[str, List[DisplayedProduct]] = {}
+                        for ap in add_disp:
+                            if ap.sku.strip().upper() not in cart_skus:
+                                by_fam.setdefault(str(ap.family_code or "").upper(), []).append(ap)
+                        for _fk, flist in by_fam.items():
+                            if len(flist) == 1:
+                                new_prods.append(flist[0])
+
+            added_any_new = False
+            for np in new_prods:
+                np_qty = (
+                    _infer_isolated_qty_for_product(
+                        np, message, guarded_out, state.quotation_cart, is_additive=True
+                    )
+                    or 1
+                )
+                if _upsert_cart_item(state, np, int(np_qty)) is not None:
+                    added_any_new = True
+                    cart_skus.add(np.sku.strip().upper())
+
+            # Update quantity of an existing cart SKU ONLY when explicitly targeting that same SKU/family
+            if (
+                not added_any_new
+                and not is_additive
+                and qty_override
+                and qty_override > 0
+                and len(state.quotation_cart) == 1
+                and _is_cart_item_targeted_for_qty_update(
+                    state.quotation_cart[0], message, guarded_out, cat_by_sku
+                )
+            ):
+                it0_c = state.quotation_cart[0]
+                it0_c.qty = int(qty_override)
+                it0_c.line_total = round(it0_c.qty * it0_c.unit_price, 2)
+            elif (
+                not added_any_new
+                and not is_additive
+                and qty_override
+                and qty_override > 0
+                and len(matched_disp) == 1
+                and matched_disp[0].sku.strip().upper() in cart_skus
+            ):
+                _upsert_cart_item(state, matched_disp[0], int(qty_override))
 
         # 3. Merge newly provided customer_info
         if guarded_out.customer_info:
@@ -3755,6 +4407,16 @@ class CoreEngine:
         disp_fams = {str(p.family_code or "").upper() for p in matched_disp if p.family_code}
         confirmed_shank = matched_disp[0].specs.get("shank_d_mm") if matched_disp else None
         det_er = _extract_er_series(message)
+        prior_er = state.confirmed_specs.er_series if state.confirmed_specs else None
+        effective_er = det_er or prior_er
+        if det_er:
+            if state.confirmed_specs is None:
+                state.confirmed_specs = RequestedItemSpec(
+                    er_series=det_er,
+                    field_sources={"er_series": "explicit"},
+                )
+            else:
+                state.confirmed_specs.set_with_provenance("er_series", det_er, "explicit")
         det_th_fams = _detect_all_tool_holding_families(message)
 
         # Extract newly added specs (tool-holding items or families incompatible with matched_disp)
@@ -3772,8 +4434,10 @@ class CoreEngine:
             )
             if is_new_th or is_other_new:
                 spec_copy = it.model_copy(deep=True)
-                if fam_u in TOOL_HOLDING_FAMILIES and det_er and not spec_copy.er_series:
-                    spec_copy.set_with_provenance("er_series", det_er, "explicit")
+                if fam_u in TOOL_HOLDING_FAMILIES and effective_er and not spec_copy.er_series:
+                    spec_copy.set_with_provenance(
+                        "er_series", effective_er, "explicit" if det_er else "context"
+                    )
                 if fam_u == "NUT":
                     spec_copy.ced_mm = None
                     spec_copy.shank_d_mm = None
@@ -3785,14 +4449,14 @@ class CoreEngine:
             if th_f in det_th_fams and th_f not in seen_addon_fams:
                 bore = _extract_collet_bore_from_text(message) if th_f == "COLLET" else None
                 fs: Dict[str, str] = {"family_code": "explicit"}
-                if det_er:
-                    fs["er_series"] = "explicit"
+                if effective_er:
+                    fs["er_series"] = "explicit" if det_er else "context"
                 if bore is not None:
                     fs["shank_d_mm"] = "explicit"
                 addon_specs.append(
                     RequestedItemSpec(
                         family_code=th_f,
-                        er_series=det_er,
+                        er_series=effective_er,
                         shank_d_mm=bore,
                         field_sources=fs,  # type: ignore[arg-type]
                     )
@@ -3849,6 +4513,17 @@ class CoreEngine:
                     erp_error,
                     erp_ms,
                 )
+
+        # Narrow COLLET addon candidates to 0.008 when customer explicitly asks for 0.008 precision
+        if "0.008" in normalize_digits(message or ""):
+            for ag in addon_groups:
+                if str(ag.requested.family_code or "").upper() == "COLLET" and ag.candidates:
+                    prec_cands = [
+                        c for c in ag.candidates
+                        if "0.008" in str(c.item_name or "") or c.precision_or_nut == 0.008
+                    ]
+                    if prec_cands:
+                        ag.candidates = prec_cands
 
         addon_grouped, addon_displayed, addon_prices, addon_skus, addon_stocks = (
             group_candidates(addon_groups) if addon_groups else ([], [], [], [], [])
@@ -3936,24 +4611,64 @@ class CoreEngine:
                     )
 
         # Preserve state.displayed_products with matched_disp FIRST (so next-turn "ايه الفرق بينهم"
-        # compares the exact 2 cutting-bit variants!) followed by newly matched add-on items.
+        # compares the exact 2 cutting-bit variants!) followed by deduplicated newly matched add-on items.
         combined_displayed: List[DisplayedProduct] = []
+        seen_comb_skus: Set[str] = set()
         pos_i = 1
         for p in matched_disp[:4]:
+            sku_k = str(p.sku or "").strip().upper()
+            if sku_k in seen_comb_skus:
+                continue
+            seen_comb_skus.add(sku_k)
             pc = p.model_copy(deep=True)
             pc.position = pos_i
             combined_displayed.append(pc)
             pos_i += 1
         for ap in addon_displayed:
+            sku_k = str(ap.sku or "").strip().upper()
+            if sku_k in seen_comb_skus:
+                continue
+            seen_comb_skus.add(sku_k)
             apc = ap.model_copy(deep=True)
             apc.position = pos_i
             combined_displayed.append(apc)
             pos_i += 1
         state.displayed_products = combined_displayed
+        if confirmed_qty and confirmed_qty > 0:
+            state.last_confirmed_qty = int(confirmed_qty)
         if len(matched_disp) == 1:
             state.last_resolved_product = combined_displayed[0]
-            if confirmed_qty:
-                state.last_confirmed_qty = confirmed_qty
+            if confirmed_qty and confirmed_qty > 0:
+                _upsert_cart_item(state, combined_displayed[0], int(confirmed_qty))
+
+        # Cumulative cart upsert for any uniquely resolved (1-SKU) addon item (e.g. single ER32 8mm collet).
+        # Deduplicate fam_prods by SKU so duplicate addon groups never block single-SKU cart upsert!
+        # Strict Quantity Isolation Guard: NEVER borrow cutting bit's confirmed_qty onto an addon!
+        addon_by_fam: Dict[str, Dict[str, DisplayedProduct]] = {}
+        for ap in addon_displayed:
+            fam_k = str(ap.family_code or "").upper()
+            sku_k = str(ap.sku or "").strip().upper()
+            if fam_k and sku_k:
+                addon_by_fam.setdefault(fam_k, {}).setdefault(sku_k, ap)
+        seen_upserted_addon_fams: Set[str] = set()
+        for ag in addon_groups:
+            ag_fam = str(ag.requested.family_code or "").upper()
+            if not ag_fam or ag_fam in seen_upserted_addon_fams:
+                continue
+            unique_skus = addon_by_fam.get(ag_fam) or {}
+            if len(unique_skus) == 1:
+                seen_upserted_addon_fams.add(ag_fam)
+                only_addon = next(iter(unique_skus.values()))
+                ag_qty = (
+                    int(ag.requested.quantity)
+                    if (
+                        ag.requested.quantity
+                        and ag.requested.quantity > 0
+                        and ag.requested.quantity != confirmed_qty
+                    )
+                    else 1
+                )
+                _upsert_cart_item(state, only_addon, ag_qty)
 
         needs_bit_choice = len(matched_disp) >= 2
         cart_status_summary = {
@@ -4064,6 +4779,7 @@ class CoreEngine:
         live_map, erp_err, erp_ms = self.erp.fetch_items_live(cand_skus) if cand_skus else ({}, None, 0.0)
 
         cheaper_alts: List[Dict[str, Any]] = []
+        cheaper_pairs: List[Tuple[Dict[str, Any], Dict[str, Any], ERPItemLive]] = []
         v_prices = [p.price_egp for p in displayed if p.price_egp is not None]
         v_skus = [p.sku for p in displayed]
         r_stocks = [p.available_qty for p in displayed]
@@ -4079,20 +4795,57 @@ class CoreEngine:
             mat = str(r.get("material_code") or "")
             fam_ar = FAMILY_SHORT_AR.get(fam, r.get("family_name_ar") or fam)
             mat_ar = _material_label_ar(mat)
-            cheaper_alts.append(
-                {
-                    "sku": sku,
-                    "label_ar": f"{fam_ar} {mat_ar}".strip(),
-                    "ced_mm": r.get("ced_mm"),
-                    "shank_d_mm": r.get("shank_d_mm"),
-                    "cel_mm": r.get("cel_mm"),
-                    "price_egp": lv.price_egp,
-                    "available_qty": lv.unreserved_stock,
-                }
-            )
+            alt_dict = {
+                "sku": sku,
+                "label_ar": f"{fam_ar} {mat_ar}".strip(),
+                "material_code": mat,
+                "ced_mm": r.get("ced_mm"),
+                "shank_d_mm": r.get("shank_d_mm"),
+                "cel_mm": r.get("cel_mm"),
+                "price_egp": lv.price_egp,
+                "available_qty": lv.unreserved_stock,
+            }
+            cheaper_pairs.append((alt_dict, r, lv))
 
-        cheaper_alts.sort(key=lambda a: (float(a["price_egp"]), float(a.get("cel_mm") or 99.0)))
-        cheaper_alts = cheaper_alts[:2]
+        cheaper_pairs.sort(key=lambda t: (float(t[0]["price_egp"]), float(t[0].get("cel_mm") or 99.0)))
+        cheaper_pairs = cheaper_pairs[:2]
+        cheaper_alts = [t[0] for t in cheaper_pairs]
+
+        # Persist displayed cheaper-tier alternatives into state.displayed_products so follow-ups like
+        # "هاخد البنطة دي 5 بنط" or "هاخد البنطة كربيد ملحوم" resolve to CW/TCT instead of reverting to solid carbide!
+        if cheaper_pairs:
+            cheaper_displayed: List[DisplayedProduct] = []
+            for idx_c, (alt, r, lv) in enumerate(cheaper_pairs, 1):
+                fam = str(r.get("family_code") or "")
+                mat = str(r.get("material_code") or "")
+                fam_ar = FAMILY_SHORT_AR.get(fam, r.get("family_name_ar") or fam)
+                mat_ar = _material_label_ar(mat)
+                cheaper_displayed.append(
+                    DisplayedProduct(
+                        position=idx_c,
+                        sku=str(r["item_code"]),
+                        item_name=str(r.get("item_name") or r["item_code"]),
+                        family_code=fam,
+                        family_name_ar=f"{fam_ar} {mat_ar}".strip(),
+                        material_code=mat,
+                        specs={
+                            "ced_mm": r.get("ced_mm"),
+                            "shank_d_mm": r.get("shank_d_mm"),
+                            "cel_mm": r.get("cel_mm"),
+                            "oal_mm": r.get("oal_mm"),
+                            "flutes": r.get("flutes"),
+                            "family_code": fam,
+                            "tool_material": mat,
+                        },
+                        price_egp=lv.price_egp,
+                        available_qty=lv.unreserved_stock,
+                        image_url=lv.image_url,
+                    )
+                )
+            state.displayed_products = cheaper_displayed
+            if len(cheaper_displayed) == 1:
+                state.last_resolved_product = cheaper_displayed[0]
+
         for alt in cheaper_alts:
             v_prices.append(float(alt["price_egp"]))
             v_skus.append(str(alt["sku"]))
@@ -4214,19 +4967,16 @@ class CoreEngine:
                 0.0,
             )
 
-        # 2. Out of catalog (Fast-Path)
-        if guarded_out.intent == "out_of_catalog":
-            facts = load_company_facts()
-            policy = (facts.get("out_of_catalog") or {}).get(
-                "policy_ar",
-                "مبنبعش قطع غيار المكن زي الحساسات أو طلمبات المية — تخصصنا بنط وأدوات القطع والكولتات.",
-            )
+        # 2. Out of catalog (Fast-Path — covers CNC router machines AND machine spare parts)
+        if guarded_out.intent == "out_of_catalog" or _is_cnc_machine_sale_inquiry(message):
             return (
                 DialogDecision(
                     action="fast_path_reply",
                     dialog_rule_fired="out_of_catalog_fast_path",
                     fast_path=True,
-                    fast_path_bubbles=[f"للأسف يا هندسة {policy} تحب تسأل عن أي بنطة أو كولت؟"],
+                    fast_path_bubbles=[
+                        "للأسف يا هندسة مبنبعش مكن راوتر CNC ولا قطع غيار المكن — تخصصنا بنط وأدوات القطع والكولتات ومستلزماتها. تحب تسأل عن أي بنطة أو كولت؟"
+                    ],
                 ),
                 [],
                 None,
@@ -4252,18 +5002,27 @@ class CoreEngine:
             )
             return dec, [], None, 0.0
 
-        is_unrelated_product_or_info = guarded_out.intent in (
-            "direct_product",
-            "product_followup",
-            "recommendation_incomplete",
-            "recommendation_confused",
-            "troubleshooting",
-            "company_info",
-        ) or (
-            is_explicit_workshop_service
-            and not state.quotation_cart
-            and not state.pending_quotation_confirmation
-        ) or (not precedence.allow_quotation_collect)
+        is_explicit_quote_order = _is_explicit_quotation_or_additive_order(message, guarded_out, state)
+        is_unrelated_product_or_info = (
+            (
+                guarded_out.intent
+                in (
+                    "direct_product",
+                    "product_followup",
+                    "recommendation_incomplete",
+                    "recommendation_confused",
+                    "troubleshooting",
+                    "company_info",
+                )
+                and not (is_explicit_quote_order and precedence.allow_quotation_collect)
+            )
+            or (
+                is_explicit_workshop_service
+                and not state.quotation_cart
+                and not state.pending_quotation_confirmation
+            )
+            or (not precedence.allow_quotation_collect)
+        )
         if guarded_out.intent == "quotation_request" and not precedence.allow_quotation_collect:
             guarded_out.intent = "direct_product"
         has_new_cust = (not is_unrelated_product_or_info) and _has_new_customer_info(
@@ -4280,6 +5039,7 @@ class CoreEngine:
         )
         if (
             (guarded_out.intent == "quotation_request" and not is_unrelated_product_or_info)
+            or (is_explicit_quote_order and not is_unrelated_product_or_info)
             or has_new_cust
             or affirming_quote
         ):
@@ -4594,16 +5354,31 @@ class CoreEngine:
                 )
 
         # 8. Reference Resolver BEFORE any new catalog search!
+        desc_matched_pre = (
+            _select_displayed_by_descriptors(message, state.displayed_products)
+            if state.displayed_products
+            else []
+        )
         if state.displayed_products and (
             guarded_out.intent == "product_followup"
             or guarded_out.referenced_displayed_positions
             or guarded_out.referenced_attributes
             or precedence.is_comparison_question
             or precedence.has_new_addon_items
+            or (bool(desc_matched_pre) and not precedence.is_product_availability_or_price_question)
         ):
             matched_disp, is_ambig_qty = resolve_displayed_references(
-                guarded_out, state.displayed_products
+                guarded_out, state.displayed_products, message=message
             )
+            if precedence.has_new_addon_items and not matched_disp:
+                # Preserve just-displayed cutting bits (e.g. cheaper CW/TCT options) when turn adds tool-holding items!
+                non_th_fallback = [
+                    p for p in state.displayed_products
+                    if str(p.family_code or "").upper() not in TOOL_HOLDING_FAMILIES
+                ]
+                if non_th_fallback:
+                    matched_disp = non_th_fallback[:4]
+                    is_ambig_qty = False
             if precedence.is_comparison_question:
                 # Prioritize comparing 2+ variants of the same family/dimensions (e.g. 850 vs 990 EGP)
                 if not matched_disp or len(matched_disp) == 1:
@@ -4632,9 +5407,11 @@ class CoreEngine:
                     0.0,
                 )
             if matched_disp:
+                has_compound_tech_q = _has_compound_technical_question(message)
                 # Cart Completeness: confirming a displayed bit + adding new item(s) (e.g. collet/nut)
                 # -> Preserve the confirmed bit AND resolve every newly added item via live ERPNext!
-                if precedence.has_new_addon_items and not precedence.is_comparison_question:
+                # (Do NOT hijack compound technical capability questions like "هاخد واحدة، وبالمناسبة لو هعمل أويمة 3D...")
+                if precedence.has_new_addon_items and not precedence.is_comparison_question and not has_compound_tech_q:
                     return self._handle_mixed_confirmed_and_addon_turn(
                         message=message,
                         matched_disp=matched_disp,
@@ -4643,9 +5420,9 @@ class CoreEngine:
                         already_confirmed=already_confirmed,
                         secondary_answers=secondary_answers,
                     )
-                # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم") or natural objections
-                # ("ليه اول واحدة غالية كدا") into rigid price/selection Fast-Path — even if Reader carried
-                # over context quantity from an earlier turn!
+                # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم"), natural objections
+                # ("ليه اول واحدة غالية كدا"), OR compound confirm + technical capability questions
+                # ("تمام هاخد واحدة من أول نوع، وبالمناسبة لو هعمل أويمة 3D...") into rigid Fast-Path!
                 has_explicit_qty_in_msg = bool(
                     guarded_out.quantity is not None
                     and any(
@@ -4653,9 +5430,13 @@ class CoreEngine:
                         for it in guarded_out.items
                     )
                 )
-                if precedence.is_comparison_question or (
-                    _is_followup_question_or_objection(message)
-                    and not (has_explicit_qty_in_msg or guarded_out.wants_images)
+                if (
+                    precedence.is_comparison_question
+                    or has_compound_tech_q
+                    or (
+                        _is_followup_question_or_objection(message)
+                        and not (has_explicit_qty_in_msg or guarded_out.wants_images or _has_selection_verb(message))
+                    )
                 ):
                     v_prices_qa = [
                         p.price_egp
@@ -4665,11 +5446,16 @@ class CoreEngine:
                     v_skus_qa = [p.sku for p in state.displayed_products]
                     r_stocks_qa = [p.available_qty for p in matched_disp]
                     state.last_resolved_product = matched_disp[0]
-                    qa_instruction = (
-                        "اشرح الفرق الفعلي والحقيقي بين النسخ المعروضة بناءً على البيانات (الخامة/السبيكة/المصدر مستوردة ولا تصنيع الرواد/المقاسات/السعر) بوضوح في جملتين بدون تكرار سرد القائمة بنفس الشكل، واختم بسؤال واحد قصير عن أنهي نسخة يختارها."
-                        if precedence.is_comparison_question
-                        else "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير."
-                    )
+                    if has_compound_tech_q and len(matched_disp) == 1 and _has_selection_verb(message):
+                        c_qty = guarded_out.quantity or 1
+                        _upsert_cart_item(state, matched_disp[0], int(c_qty))
+                        state.last_confirmed_qty = int(c_qty)
+                    if precedence.is_comparison_question:
+                        qa_instruction = "اشرح الفرق الفعلي والحقيقي بين النسخ المعروضة بناءً على البيانات (الخامة/السبيكة/المصدر مستوردة ولا تصنيع الرواد/المقاسات/السعر) بوضوح في جملتين بدون تكرار سرد القائمة بنفس الشكل، واختم بسؤال واحد قصير عن أنهي نسخة يختارها."
+                    elif has_compound_tech_q:
+                        qa_instruction = "أكّد اختيار العميل للبنطة المحددة بسعرها المؤكد باختصار، ثم جاوب بصراحة وبوضوح على سؤاله الفني الإضافي (مثلاً للأويمة 3D بارز وغائر وتفاصيل دقيقة الأنسب بنطة بول نوز مسلوبة TBN مش نص كورة عادية)، واختم بسؤال واحد قصير."
+                    else:
+                        qa_instruction = "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير."
                     return (
                         DialogDecision(
                             action="product_followup_qa",
@@ -4681,6 +5467,8 @@ class CoreEngine:
                             followup_context={
                                 "do_not_relist_table": True,
                                 "is_comparison_question": precedence.is_comparison_question,
+                                "is_compound_technical_question": has_compound_tech_q,
+                                "confirmed_qty": guarded_out.quantity if has_compound_tech_q else None,
                                 "answer_concisely_ar": qa_instruction,
                                 "resolved_summary": _enrich_displayed_summary_for_qa(matched_disp[:4]),
                                 "all_displayed_summary": _enrich_displayed_summary_for_qa(
@@ -4697,6 +5485,70 @@ class CoreEngine:
                         0.0,
                     )
 
+                # Multi-item distinct-family selection already resolved inside state.displayed_products
+                # (e.g., "هاخد البنطة كربيد ملحوم والكولت دقة 0.008" after both were displayed in T3)
+                is_multi_disp_selection = bool(
+                    len(matched_disp) >= 2
+                    and len({str(p.family_code or "").upper() for p in matched_disp}) == len(matched_disp)
+                    and _has_selection_verb(message)
+                    and not precedence.is_product_availability_or_price_question
+                    and not precedence.is_comparison_question
+                )
+                if is_multi_disp_selection:
+                    lines_m: List[str] = []
+                    v_prices_m: List[float] = []
+                    v_skus_m: List[str] = []
+                    r_stocks_m: List[float] = []
+                    for mp in matched_disp:
+                        mp_fam = str(mp.family_code or "").upper()
+                        mp_qty = _infer_isolated_qty_for_product(
+                            mp, message, guarded_out, state.quotation_cart, is_additive=False
+                        )
+                        if not mp_qty:
+                            mp_qty = (
+                                state.last_confirmed_qty
+                                if (mp_fam not in TOOL_HOLDING_FAMILIES and state.last_confirmed_qty)
+                                else 1
+                            )
+                        _upsert_cart_item(state, mp, int(mp_qty))
+                        lbl_m = _format_cart_item_label(mp)
+                        if mp.price_egp is not None:
+                            v_prices_m.append(mp.price_egp)
+                            lt_m = round(int(mp_qty) * mp.price_egp, 2)
+                            v_prices_m.append(lt_m)
+                            if int(mp_qty) > 1:
+                                lines_m.append(
+                                    f"- {lbl_m}: {int(mp_qty)} × {_fmt_num(mp.price_egp)} = {_fmt_num(lt_m)} ج.م"
+                                )
+                            else:
+                                lines_m.append(f"- {lbl_m}: {_fmt_num(mp.price_egp)} ج.م")
+                        else:
+                            lines_m.append(f"- {lbl_m}: السعر مع عرض السعر")
+                        v_skus_m.append(mp.sku)
+                        r_stocks_m.append(mp.available_qty)
+                    state.last_resolved_product = matched_disp[0]
+                    extra_m = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+                    return (
+                        DialogDecision(
+                            action="fast_path_reply",
+                            dialog_rule_fired="displayed_reference_resolved_fast_path",
+                            fast_path=True,
+                            fast_path_bubbles=[
+                                "تمام يا هندسة، ثبتنا اختيارك:\n"
+                                + "\n".join(lines_m)
+                                + f"{extra_m}\n\nتحب أجهزلك عرض السعر بيهم؟"
+                            ],
+                            resolved_products=matched_disp,
+                            verified_prices=v_prices_m,
+                            verified_skus=v_skus_m,
+                            recommended_stocks=r_stocks_m,
+                            secondary_answers_ar=secondary_answers,
+                        ),
+                        [],
+                        None,
+                        0.0,
+                    )
+
                 # Fast-Path direct price/image + Python line-total calculation!
                 # Gated by Unified Fast-Path Precedence Guard (MUST NOT fire if turn adds new item/family!)
                 if precedence.allow_displayed_ref_fast_path:
@@ -4706,16 +5558,7 @@ class CoreEngine:
                     v_skus: List[str] = []
                     r_stocks: List[float] = []
                     for p in matched_disp[:3]:
-                        ced_s = _fmt_num(p.specs.get("ced_mm"))
-                        cel_s = _fmt_num(p.specs.get("cel_mm"))
-                        sh_s = _fmt_num(p.specs.get("shank_d_mm"))
-                        desc = f"{p.family_name_ar}"
-                        if ced_s:
-                            desc += f" {ced_s} مم"
-                        if sh_s:
-                            desc += f"، كعب {sh_s}"
-                        if cel_s:
-                            desc += f"، سلاح {cel_s}"
+                        desc = _format_cart_item_label(p)
                         if p.price_egp is not None:
                             v_prices.append(p.price_egp)
                         if guarded_out.quantity and p.price_egp is not None and len(matched_disp) == 1:
@@ -4735,8 +5578,30 @@ class CoreEngine:
                                 images.extend(_build_dual_profile_images(p.sku, desc, e_url, d_path))
 
                     state.last_resolved_product = matched_disp[0]
-                    if guarded_out.quantity:
+                    if guarded_out.quantity and str(matched_disp[0].family_code or "").upper() not in TOOL_HOLDING_FAMILIES:
                         state.last_confirmed_qty = guarded_out.quantity
+
+                    # Cumulative cart upsert ONLY when customer confirms/selects (NOT pure price/image browse!)
+                    norm_sel = normalize_digits(message or "").lower()
+                    explicit_price_ask = any(w in norm_sel for w in ("بكام", "سعر", "أسعار", "اسعار"))
+                    is_confirming_pick = bool(
+                        len(matched_disp) == 1
+                        and (
+                            (guarded_out.quantity and guarded_out.quantity > 0)
+                            or (bool(state.quotation_cart) and not explicit_price_ask and not guarded_out.wants_images)
+                            or (_has_selection_verb(message) and not explicit_price_ask)
+                        )
+                    )
+                    if is_confirming_pick:
+                        p_sel = matched_disp[0]
+                        sel_fam = str(p_sel.family_code or "").upper()
+                        if guarded_out.quantity and guarded_out.quantity > 0:
+                            sel_qty = int(guarded_out.quantity)
+                        elif state.quotation_cart or sel_fam in TOOL_HOLDING_FAMILIES:
+                            sel_qty = 1
+                        else:
+                            sel_qty = int(state.last_confirmed_qty or 1)
+                        _upsert_cart_item(state, p_sel, sel_qty)
 
                     closing = "محتاج كام بنطة منها؟"
                     if guarded_out.quantity:
@@ -4744,6 +5609,8 @@ class CoreEngine:
                             closing = f"المتاح حالياً في المخزن {_fmt_num(matched_disp[0].available_qty)} قطعة بس، تحب أجهزلك بيهم؟"
                         else:
                             closing = f"تحب أجهزلك عرض سعر بالـ {guarded_out.quantity} قطع؟"
+                    elif len(state.quotation_cart) >= 2 and is_confirming_pick:
+                        closing = "تمام اتضافت لطلبك، تحب أجهزلك عرض السعر بكل الأصناف دلوقتي؟"
 
                     extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
                     return (
@@ -4830,6 +5697,49 @@ class CoreEngine:
                 0.0,
             )
 
+        # 9d. Wet Marble / Granite Routing (wa_d60bvbn T1):
+        # Remap DRILL / generic cutting families to M&G_TOOL diamond marble/granite bits (with mandatory 100% water cooling fact)
+        # ONLY when stone/marble/granite is requested WITHOUT dry-cutting cues. Regular wood/metal drilling stays DRILL!
+        is_wet_marble = _is_wet_marble_granite_ask(message, guarded_out.items, already_confirmed)
+        if is_wet_marble:
+            if not guarded_out.items:
+                guarded_out.items.append(
+                    RequestedItemSpec(
+                        family_code="M&G_TOOL",
+                        workpiece="marble",
+                        ced_mm=already_confirmed.get("ced_mm"),
+                        shank_d_mm=already_confirmed.get("shank_d_mm"),
+                        field_sources={"family_code": "explicit", "workpiece": "explicit"},
+                    )
+                )
+            else:
+                for it in guarded_out.items:
+                    f_u = str(it.family_code or "").upper()
+                    if f_u in ("", "DRILL", "HB", "EM", "FEM", "SEM", "REM", "BN", "TBN"):
+                        it.family_code = "M&G_TOOL"
+                        it.field_sources["family_code"] = "explicit"
+                    if not it.workpiece:
+                        it.workpiece = "marble"
+                        it.field_sources.setdefault("workpiece", "explicit")
+            already_confirmed["family_code"] = "M&G_TOOL"
+            already_confirmed.setdefault("workpiece", "marble")
+
+        # 9e. 3D Carving (TBN) Protection (wa_ccqgcmn T1):
+        # If customer explicitly asks for 3D relief carving (أويمة / بارز وغائر / carving_3d),
+        # never let "ضلفة باب" misroute family_code to PROFILE — keep TBN/3D carving!
+        norm_3d = _norm_ar_profile(message)
+        is_explicit_3d_carving = bool(
+            any(w in norm_3d for w in ("اويمه", "اويمة", "بارز وغائر", "بارز وغاءر", "3d", "ثري دي", "ثرى دى"))
+            or any(str(it.operation or "").lower() == "carving_3d" for it in guarded_out.items)
+        )
+        if is_explicit_3d_carving:
+            for it in guarded_out.items:
+                if str(it.family_code or "").upper() in ("PROFILE", "BB", ""):
+                    it.family_code = "TBN"
+                    it.field_sources["family_code"] = "explicit"
+            if str(already_confirmed.get("family_code") or "").upper() in ("PROFILE", "BB", ""):
+                already_confirmed["family_code"] = "TBN"
+
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
         # Tool-holding items (COLLET/NUT/EXT_HOLDER/SPANNER) with known er_series or shank do NOT need workpiece/board_thickness!
         is_ready_tool_holding = any(
@@ -4843,8 +5753,11 @@ class CoreEngine:
             and any(it.ced_mm is not None for it in guarded_out.items)
         )
         is_cladding_90_ready = _is_cladding_90_bending_ask(message, guarded_out.items)
+        is_wet_marble_ready = bool(
+            is_wet_marble and any(it.ced_mm is not None or it.shank_d_mm is not None for it in guarded_out.items)
+        )
         if guarded_out.intent == "recommendation_incomplete" and not (
-            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready
+            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready or is_wet_marble_ready
         ):
             missing: List[str] = []
             if not already_confirmed.get("workpiece"):
@@ -5167,13 +6080,31 @@ class CoreEngine:
                 erp_ms,
             )
 
+        # Narrow COLLET search candidates to 0.008 when customer explicitly asks for 0.008 precision
+        if "0.008" in normalize_digits(message or ""):
+            for g in groups:
+                if str(g.requested.family_code or "").upper() == "COLLET" and g.candidates:
+                    prec_cands = [
+                        c for c in g.candidates
+                        if "0.008" in str(c.item_name or "") or c.precision_or_nut == 0.008
+                    ]
+                    if prec_cands:
+                        g.candidates = prec_cands
+
         # Smart Grouping + Displayed Products update
         grouped_lines, new_displayed, v_prices, v_skus, r_stocks = group_candidates(groups)
+        if guarded_out.topic_switch and not state.quotation_cart:
+            state.last_resolved_product = None
+            state.last_confirmed_qty = None
         if new_displayed:
             state.displayed_products = new_displayed
             state.pending_question_fields = []
             state.pending_spec_field = None
             state.last_asked_missing_sig = None
+            if guarded_out.quantity and guarded_out.quantity > 0:
+                state.last_confirmed_qty = int(guarded_out.quantity)
+            if len(new_displayed) == 1 and not state.quotation_cart:
+                state.last_resolved_product = new_displayed[0]
 
         oos_details: List[Dict[str, Any]] = []
         exact_spec_unavailable: List[Dict[str, Any]] = []
@@ -5413,10 +6344,31 @@ class CoreEngine:
 
         # Update recent turns & non-destructive topic_switch state handling
         cur_state.recent_turns.append({"role": "user", "content": message})
+        prev_er = cur_state.confirmed_specs.er_series if cur_state.confirmed_specs else None
+        cur_det_er = _extract_er_series(message)
+        if not cur_det_er:
+            for _it in guarded_out.items:
+                if _it.er_series:
+                    cur_det_er = _it.er_series
+                    break
         if not guarded_out.llm_error and not guarded_out.topic_switch:
             cur_state.active_intent = guarded_out.intent
             if guarded_out.items and guarded_out.intent in ("direct_product", "recommendation_incomplete", "troubleshooting"):
                 cur_state.confirmed_specs = guarded_out.items[0].model_copy(deep=True)
+            eff_er = cur_det_er or prev_er
+            if eff_er:
+                if cur_state.confirmed_specs is None:
+                    cur_state.confirmed_specs = RequestedItemSpec(
+                        er_series=eff_er,
+                        field_sources={"er_series": "explicit" if cur_det_er else "context"},
+                    )
+                elif not cur_state.confirmed_specs.er_series:
+                    cur_state.confirmed_specs.set_with_provenance(
+                        "er_series", eff_er, "explicit" if cur_det_er else "context"
+                    )
+        elif not guarded_out.llm_error and guarded_out.topic_switch and not cur_state.quotation_cart:
+            cur_state.last_resolved_product = None
+            cur_state.last_confirmed_qty = None
 
         # Stage 2: Dialog Decision (Resolver + Matcher + Live ERPNext + Smart Grouping + Fast-Path)
         decision, groups, erp_error, erp_ms = self.build_dialog_decision(
