@@ -191,7 +191,7 @@ WORKSHOP_SHIPPING_NUANCE_RE = re.compile(
 )
 SPECIALTY_NON_WOOD_FAMILIES = {"ALEM", "ALV", "M&G_TOOL"}
 ALUMINUM_ACRYLIC_WORKPIECES = {"aluminum", "acrylic", "cladding"}
-STONE_WORKPIECES = {"marble_granite"}
+STONE_WORKPIECES = {"marble_granite", "stone"}
 
 PRE_READER_SAFETY_TRIGGERS = (
     "ولعت",
@@ -775,13 +775,117 @@ def _detect_all_tool_holding_families(text: str) -> Set[str]:
         fams.add("EXT_HOLDER")
     if any(w in norm for w in ("مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله", "مفتاح ربط", "spanner")):
         fams.add("SPANNER")
-    # Strip spanner phrase before checking صامولة so "مفتاح صامولة" alone doesn't falsely add NUT unless صامولة appears separately
-    norm_no_spanner = re.sub(r"مفتاح\s+(?:ربط\s+(?:لـ?)?(?:ال)?|لـ?)?صامول[ةه]", " ", norm)
+    # Strip spanner phrase before checking صامولة so "مفتاح صامولة" / "مفتاح ربط للصامولة" doesn't falsely add NUT
+    norm_no_spanner = re.sub(r"مفتاح\s+(?:ربط\s+)?(?:لل|لـ?ال|لـ?|ال)?صامول[ةه]", " ", norm)
     if any(w in norm_no_spanner for w in ("صامولة", "صاموله", "صواميل", "nut")):
         fams.add("NUT")
-    if "كولت" in norm or "collet" in norm:
+    if any(w in norm for w in ("كولت", "كوليت", "كواليت", "collet")):
         fams.add("COLLET")
     return fams
+
+
+COLLET_SLASH_SHORTHAND_RE = re.compile(
+    r"(?<!\d)(\d+(?:\.\d+)?)\s*/\s*(11|16|20|25|32)(?!\d)"
+)
+MARBLE_STONE_KEYWORDS = ("رخام", "جرانيت", "جرانيد", "marble", "granite")
+DRY_CUTTING_KEYWORDS = (
+    "ناشف",
+    "على الناشف",
+    "علي الناشف",
+    "بدون مية",
+    "بدون ميه",
+    "بدون ماء",
+    "من غير مية",
+    "من غير ميه",
+    "من غير ماء",
+    "معندهاش حوض مية",
+    "معندهاش حوض ميه",
+    "مفيش حوض مية",
+    "مفيش حوض ميه",
+    "مافيش حوض مية",
+    "مافيش مية",
+    "مفيش مية",
+    "مفيش ميه",
+    "بدون تبريد مية",
+    "بدون تبريد ميه",
+    "dry",
+)
+CLADDING_BEND_90_CUES = (
+    "90",
+    "ثني",
+    "تني",
+    "اتني",
+    "أتني",
+    "زاوية قايمة",
+    "زاويه قايمه",
+    "زاوية قائمة",
+    "قائمة",
+    "قايمة",
+    "تفريز كلادينج",
+    "ميشقش",
+    "ما يشقش",
+    "متشقش",
+)
+
+
+def _extract_collet_slash_shorthand(text: str) -> Optional[Tuple[float, str]]:
+    """
+    Parse Egyptian workshop collet shorthand like 'كولت مقاس 12 /32', 'كولت 6/20', 'كولت 8/25'
+    into (bore_mm, 'ER<series>').
+    Negative guard: ONLY fires when the message explicitly contains كولت/كوليت/كواليت/صامولة.
+    Never fires on cutting-bit notations like V45/15 or ALV90/16.
+    """
+    norm = normalize_digits(text or "").lower()
+    if not any(w in norm for w in ("كولت", "كوليت", "كواليت", "صامولة", "صاموله")):
+        return None
+    m = COLLET_SLASH_SHORTHAND_RE.search(norm)
+    if not m:
+        return None
+    bore = float(m.group(1))
+    er_num = m.group(2)
+    if not (0.5 <= bore <= 25.0):
+        return None
+    return bore, f"ER{er_num}"
+
+
+def _is_marble_dry_cutting_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+    confirmed: Dict[str, Any],
+) -> bool:
+    """
+    True ONLY when customer asks for marble/granite/stone cutting/drilling AND explicitly states dry operation
+    (no water tank / ناشف / بدون مية). Wet marble/granite asks and dry plastic ('بلاستيك ناشف') return False.
+    """
+    norm = normalize_digits(message or "").lower()
+    has_stone_text = any(w in norm for w in MARBLE_STONE_KEYWORDS)
+    has_stone_spec = bool(
+        str(confirmed.get("workpiece") or "").lower() in STONE_WORKPIECES
+        or any(
+            str(it.workpiece or "").lower() in STONE_WORKPIECES
+            or str(it.family_code or "").upper() == "M&G_TOOL"
+            for it in items
+        )
+    )
+    if not (has_stone_text or has_stone_spec):
+        return False
+    return any(w in norm for w in DRY_CUTTING_KEYWORDS)
+
+
+def _is_cladding_90_bending_ask(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+) -> bool:
+    """True when customer asks for cladding 90° bending/grooving (ALV flat-tip T2 bit)."""
+    norm = normalize_digits(message or "").lower()
+    has_cladding = ("كلادينج" in norm) or ("cladding" in norm) or any(
+        str(it.workpiece or "").lower() == "cladding" for it in items
+    )
+    if not has_cladding:
+        return False
+    return any(c in norm for c in CLADDING_BEND_90_CUES) or any(
+        str(it.family_code or "").upper() == "ALV" for it in items
+    )
 
 
 def _extract_collet_bore_from_text(text: str) -> Optional[float]:
@@ -967,6 +1071,13 @@ def _select_once_per_session_fact(
             known_depth = float(d)
 
     candidates: List[Tuple[str, str]] = []
+    if _is_cladding_90_bending_ask(message, guarded_out.items):
+        candidates.append(
+            (
+                "cladding_90_t2_flat_tip",
+                "الطرف مسطح 2 مم (T2) مخصوص لثني الكلادينج عشان طبقة الألومنيوم متشقش.",
+            )
+        )
     if known_depth is not None and known_depth >= 12.0:
         candidates.append(
             (
@@ -1375,11 +1486,33 @@ def apply_number_and_unit_guard(
         or bool(guarded.referenced_attributes)
     )
     det_er = _extract_er_series(latest_msg)
+    collet_slash = _extract_collet_slash_shorthand(latest_msg)
+    if collet_slash is not None:
+        slash_bore, slash_er = collet_slash
+        if det_er is None:
+            det_er = slash_er
+        # Clear spurious ambiguity like "ER12 vs ER32" created by "<bore> /<ER>" shorthand
+        if guarded.ambiguous_numbers:
+            guarded.ambiguous_numbers = []
     det_th_fams = _detect_all_tool_holding_families(latest_msg)
     det_th_fam = _detect_tool_holding_family_from_text(latest_msg)
     cat_by_sku = load_catalog_by_sku()
 
-    if not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
+    if not guarded.items and collet_slash is not None:
+        slash_bore, slash_er = collet_slash
+        slash_fam = det_th_fam or "COLLET"
+        fs_s: Dict[str, str] = {"family_code": "explicit", "er_series": "explicit"}
+        if slash_fam == "COLLET":
+            fs_s["shank_d_mm"] = "explicit"
+        guarded.items.append(
+            RequestedItemSpec(
+                family_code=slash_fam,
+                er_series=slash_er,
+                shank_d_mm=slash_bore if slash_fam == "COLLET" else None,
+                field_sources=fs_s,  # type: ignore[arg-type]
+            )
+        )
+    elif not guarded.items and (det_er or det_th_fam) and guarded.intent in ("direct_product", "recommendation_incomplete", "company_info"):
         if len(det_th_fams) >= 2:
             for th_f in ("COLLET", "NUT", "SPANNER", "EXT_HOLDER"):
                 if th_f in det_th_fams:
@@ -1474,6 +1607,18 @@ def apply_number_and_unit_guard(
             item.shank_d_mm = item.ced_mm
             item.field_sources["shank_d_mm"] = item.field_sources.pop("ced_mm", "explicit")
             item.ced_mm = None
+        if collet_slash is not None and (fam_u in ("COLLET", "NUT") or not fam_u):
+            slash_bore, slash_er = collet_slash
+            target_f = fam_u or det_th_fam or "COLLET"
+            item.family_code = target_f
+            item.field_sources["family_code"] = "explicit"
+            item.er_series = slash_er
+            item.field_sources["er_series"] = "explicit"
+            if target_f == "COLLET":
+                item.shank_d_mm = slash_bore
+                item.field_sources["shank_d_mm"] = "explicit"
+                item.ced_mm = None
+                item.field_sources.pop("ced_mm", None)
 
     # Mixed COLLET + NUT integrity guard: when customer explicitly mentions BOTH كولت and صامولة
     # in the same turn, guarantee BOTH a COLLET item (with bore) AND a NUT item (bore-free) survive!
@@ -1534,6 +1679,46 @@ def apply_number_and_unit_guard(
                 if det_er and not it.er_series:
                     it.set_with_provenance("er_series", det_er, "explicit")
 
+    # Mixed SPANNER guard (wa_qq1zi90): when customer explicitly asks for "مفتاح ربط" / "مفتاح صامولة"
+    # alongside another tool and Reader omitted SPANNER (or mis-tagged it as NUT), guarantee SPANNER is included!
+    if "SPANNER" in det_th_fams and guarded.items:
+        if "NUT" not in det_th_fams:
+            for it in guarded.items:
+                if (
+                    str(it.family_code or "").upper() == "NUT"
+                    and it.ced_mm is None
+                    and it.shank_d_mm is None
+                ):
+                    it.family_code = "SPANNER"
+                    it.field_sources["family_code"] = "explicit"
+        has_spanner = any(str(it.family_code or "").upper() == "SPANNER" for it in guarded.items)
+        if not has_spanner:
+            fs_sp: Dict[str, str] = {"family_code": "explicit"}
+            if det_er:
+                fs_sp["er_series"] = "explicit"
+            guarded.items.append(
+                RequestedItemSpec(
+                    family_code="SPANNER",
+                    er_series=det_er,
+                    field_sources=fs_sp,  # type: ignore[arg-type]
+                )
+            )
+
+    # Cladding 90° bending/grooving guard (wa_y56tliz): prioritize ALV flat-tip T2 cladding bit over sharp wood V bits
+    if _is_cladding_90_bending_ask(latest_msg, guarded.items):
+        if not guarded.items:
+            guarded.items.append(RequestedItemSpec())
+        it0 = guarded.items[0]
+        it0.workpiece = "cladding"
+        it0.field_sources["workpiece"] = "explicit"
+        it0.family_code = "ALV"
+        it0.field_sources["family_code"] = "explicit"
+        if it0.angle_deg is None and any(
+            c in normalize_digits(latest_msg).lower() for c in ("90", "زاوية قايمة", "زاويه قايمه", "زاوية قائمة", "قائمة", "قايمة")
+        ):
+            it0.angle_deg = 90.0
+            it0.field_sources["angle_deg"] = "explicit"
+
     return guarded, stripped, normalized
 
 
@@ -1541,7 +1726,7 @@ def _extract_v_angle(item: Dict[str, Any]) -> Optional[float]:
     if item.get("taper_angle_deg") is not None:
         return float(item["taper_angle_deg"])
     name = str(item.get("item_name") or "")
-    m = re.search(r"-V(\d+(?:\.\d+)?)", name)
+    m = re.search(r"-(?:AL)?V(\d+(?:\.\d+)?)", name)
     if m:
         return float(m.group(1))
     m2 = re.search(r"-A(\d+(?:\.\d+)?)", name)
@@ -1654,7 +1839,12 @@ class SoftCatalogMatcher:
                 elif fam in ("FEM", "EM", "BEM"):
                     score += 12.0
             elif wp in ALUMINUM_ACRYLIC_WORKPIECES:
-                if fam == "ALEM" or (wp == "cladding" and fam == "ALV"):
+                if wp == "cladding" and fam == "ALV":
+                    score += 55.0
+                    reasons.append("ALV_for_cladding")
+                elif wp == "cladding" and fam == "V":
+                    score -= 45.0
+                elif fam == "ALEM":
                     score += 40.0
                     reasons.append(f"{fam}_for_{wp}")
                 elif flutes == 1 and mat == "C":
@@ -4047,6 +4237,18 @@ class CoreEngine:
                     }
                     for p in state.displayed_products[:4]
                 ]
+                confirmed_wp = (
+                    already_confirmed.get("workpiece")
+                    or (state.confirmed_specs.workpiece if state.confirmed_specs else None)
+                )
+                if confirmed_wp:
+                    already_confirmed["workpiece"] = confirmed_wp
+                answer_hint = (
+                    "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، "
+                    "وممنوع تماماً تعيد السؤال عن الخامة لأن confirmed_workpiece معروف بالفعل، واختم بسؤال واحد قصير عن الخطوة الجاية."
+                    if confirmed_wp
+                    else "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، واختم بسؤال واحد قصير."
+                )
                 return (
                     DialogDecision(
                         action="product_followup_qa",
@@ -4055,7 +4257,8 @@ class CoreEngine:
                         already_confirmed_specs=already_confirmed,
                         followup_context={
                             "do_not_relist_table": True,
-                            "answer_concisely_ar": "أجب على سؤال العميل مباشرة في جملة أو جملتين من غير إعادة سرد قائمة البنط والأسعار، واختم بسؤال واحد قصير.",
+                            "confirmed_workpiece": confirmed_wp,
+                            "answer_concisely_ar": answer_hint,
                             "displayed_materials": disp_mats,
                             "same_material_note_ar": same_mat_note,
                             "displayed_summary": disp_summary,
@@ -4286,6 +4489,26 @@ class CoreEngine:
             already_confirmed.get("workpiece") or already_confirmed.get("family_code")
         )
 
+        # 9c. Marble / Granite Dry-Cutting Guard (wa_zvt7qya):
+        # Block existence_check / drill dump when customer explicitly wants DRY marble/granite cutting.
+        # Wet marble/granite requests (without dry cues) continue to M&G_TOOL search normally.
+        if _is_marble_dry_cutting_ask(message, guarded_out.items, already_confirmed):
+            return (
+                DialogDecision(
+                    action="fast_path_reply",
+                    dialog_rule_fired="marble_dry_cutting_guard_fast_path",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "يا هندسة عندنا بنط ألمظ مخصصة للرخام والجرانيت، لكن كلها بتحتاج تبريد مية مستمر 100% أثناء الشغل — للأسف مفيش عندنا بنط رخام أو جرانيت للشغل على الناشف لأن الحرارة العالية بتحرق وتدمر البنطة فوراً. لو تقدر تجهز تبريد مية مستمر قولي قطر الحفر والكعب عشان أرشحلك المناسب؟"
+                    ],
+                    already_confirmed_specs=already_confirmed,
+                    secondary_answers_ar=secondary_answers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
         # 10. Incomplete recommendation (bundle ONLY still-missing fields; NEVER re-ask confirmed specs!)
         # Tool-holding items (COLLET/NUT/EXT_HOLDER/SPANNER) with known er_series or shank do NOT need workpiece/board_thickness!
         is_ready_tool_holding = any(
@@ -4293,7 +4516,15 @@ class CoreEngine:
             and (it.er_series is not None or it.shank_d_mm is not None)
             for it in guarded_out.items
         )
-        if guarded_out.intent == "recommendation_incomplete" and not is_ready_tool_holding:
+        is_mixed_bit_with_spanner = (
+            len(guarded_out.items) >= 2
+            and any(str(it.family_code or "").upper() == "SPANNER" for it in guarded_out.items)
+            and any(it.ced_mm is not None for it in guarded_out.items)
+        )
+        is_cladding_90_ready = _is_cladding_90_bending_ask(message, guarded_out.items)
+        if guarded_out.intent == "recommendation_incomplete" and not (
+            is_ready_tool_holding or is_mixed_bit_with_spanner or is_cladding_90_ready
+        ):
             missing: List[str] = []
             if not already_confirmed.get("workpiece"):
                 missing.append("workpiece")
@@ -4592,7 +4823,7 @@ class CoreEngine:
             and (it.er_series is not None or guarded_out.wants_price)
             for it in guarded_out.items
         )
-        if guarded_out.is_existence_check and all_dims_unspecified and not is_direct_tool_holding_lookup:
+        if guarded_out.is_existence_check and all_dims_unspecified and not is_direct_tool_holding_lookup and not is_cladding_90_ready:
             in_stock_diams = sorted(
                 {c.ced_mm for g in groups for c in g.candidates if c.ced_mm is not None}
             )
