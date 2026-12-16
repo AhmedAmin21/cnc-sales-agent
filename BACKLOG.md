@@ -1,7 +1,7 @@
-# CNC Leaders Sales Agent — Backlog (Post-`v1.4.7`)
+# CNC Leaders Sales Agent — Backlog (Post-`v1.4.8` / `v1.4` Milestone Closed)
 
 ## Release Discipline
-- Current stable baseline: `v1.4.7` on `main` (`v1.2.2`, `v1.3`, `v1.4.1`–`v1.4.7` tagged).
+- Current stable baseline: `v1.4.8` on `main` (`v1.4` milestone closed; `v1.2.2`, `v1.3`, `v1.4.1`–`v1.4.8` tagged).
 - No micro-patch chains. Batch root-cause fixes cleanly into the next minor release.
 - Rule of subtraction: if a change degrades latency, formatting, or consistency, drop it instead of patching on top.
 
@@ -16,6 +16,13 @@
 - **Stock-aware cross-sell:** Stock-checked cross-sell for `ALV` with `ALEM` and `TCT 12.7` comparison.
 - **Arabic typo tolerance on explicit SKU Fast-Path:** Tolerate typos like `"كود النطة"` alongside `"كود البنطة"` / `"الكود"` / `"sku"`.
 - **Dedicated `technical_question` intent & acronym cleanup:** Consider dedicated intent if needed later; keep plain Egyptian Arabic (`القطر` instead of `CED`).
+
+## Resolved in `v1.4.8`
+- [x] **Cumulative SKU-keyed `session.quotation_cart` ledger (`wa_r5sxfhy`, `wa_5cptq3o`, `wa_xvsg1wv`):** Preserves confirmed items across turns, merges additive items cleanly (`4×660 + 180 = 2820`, `4×135 + 275 = 815`, `3×145 + 140 + 150 = 725`), deduplicates addon SKUs, allows descriptor narrowing on multi-position refs, and enforces Strict Quantity Isolation so one item's quantity never overwrites another SKU.
+- [x] **Cheaper-tier (`CW`/`TCT`) & tool-holding `er_series` persistence (`wa_ccqgcmn`):** Registers live cheaper-tier alternatives into `session.displayed_products` so follow-ups stay on `CW`/`TCT` (`245 EGP`) instead of reverting to solid carbide, and scopes `er_series` persistence strictly to `TOOL_HOLDING_FAMILIES`.
+- [x] **Purchase & item-quantity blocker in `_is_pure_collet_technical_qa` (`wa_xvsg1wv` T2):** Blocks technical collet Q&A hijack whenever any item carries `quantity` or the message contains purchase/add-on cues (`هاخد`, `زودلي`, `ضيف`, `هات`).
+- [x] **Compound confirm + technical-question & multi-service guards (`wa_2363icv` T4, `wa_r5sxfhy` T4):** Routes compound confirmation + technical capability questions to `displayed_reference_qa_writer`, and routes multi-service workshop asks (resharpening + shortening) to `workshop_services_writer`.
+- [x] **Wet marble `M&G_TOOL` routing, `TBN` 3D carving protection & `out_of_catalog` polish (`wa_d60bvbn`, `wa_ccqgcmn` T1):** Remaps wet marble/granite asks to `M&G_TOOL` with mandatory water-cooling notice, protects `TBN` / `carving_3d` (`أويمة` / `بارز وغائر` / `3D`) from `profile_bits` hijack, and broadens `out_of_catalog_fast_path` to cover CNC router machines and spare parts.
 
 ## Resolved in `v1.2`–`v1.4.5`
 - [x] **Diameter & shank listing on browse/repeat (`"عندك أقطار إيه"`):** Handled deterministically via depth-aware `browse_escape_or_anti_repeat_fast_path`.
