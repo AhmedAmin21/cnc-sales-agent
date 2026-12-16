@@ -260,6 +260,8 @@ class DisplayedProduct(BaseModel):
     price_egp: Optional[float] = None
     available_qty: float = 0.0
     image_url: Optional[str] = None
+    drawing_path: Optional[str] = None
+    visual_desc_ar: Optional[str] = None
 
 
 class SessionState(BaseModel):
@@ -359,11 +361,14 @@ class MatchResult(BaseModel):
 
 
 class ImageAttachment(BaseModel):
-    """Exact ERPNext SKU image attachment returned alongside chat bubbles."""
+    """Exact ERPNext SKU image attachment or profile dimension drawing returned alongside chat bubbles."""
 
     sku: str
     label_ar: str
     url: str
+    kind: Optional[str] = None
+    drawing_path: Optional[str] = None
+    erp_image_url: Optional[str] = None
 
 
 class GroupedVariantLine(BaseModel):
