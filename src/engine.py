@@ -2304,6 +2304,17 @@ CHEAPEST_SELECTION_PHRASES = (
 )
 
 
+PRECISION_VARIANT_WORDS = (
+    "0.008",
+    "دقة",
+    "دقه",
+    "دقيقة",
+    "دقيقه",
+    "الدقيقة",
+    "الدقيقه",
+)
+
+
 def _select_displayed_by_descriptors(
     message: str,
     displayed: Sequence[DisplayedProduct],
@@ -2371,23 +2382,26 @@ def _select_displayed_by_descriptors(
 
     # 3. Collet precision selector ("الكولت دقة 0.008" / "العادي")
     collet_disp = [p for p in displayed if str(p.family_code or "").upper() == "COLLET"]
+    wants_prec = any(w in norm for w in PRECISION_VARIANT_WORDS)
     if collet_disp:
-        if "0.008" in norm or ("دقة" in norm and "كولت" in norm) or ("دقه" in norm and "كولت" in norm):
+        if "0.008" in norm or (wants_prec and ("كولت" in norm or len(displayed) == len(collet_disp))):
             prec_c = [p for p in collet_disp if "0.008" in str(p.item_name or "")]
             if prec_c:
                 _add_unique([prec_c[0]])
-        elif "كولت" in norm and any(w in norm for w in ("عادي", "عادية", "عاديه", "العادي")):
+        elif ("كولت" in norm or len(displayed) == len(collet_disp)) and any(
+            w in norm for w in ("عادي", "عادية", "عاديه", "العادي")
+        ):
             std_c = [p for p in collet_disp if "0.008" not in str(p.item_name or "")]
             if std_c:
                 _add_unique([std_c[0]])
 
-    # 4. Nut shape selector ("الصامولة السداسية" / typo "السداسبة" / "المشقوقة" / "الدائرية")
+    # 4. Nut shape & precision selector ("الصامولة السداسية" / typo "السداسبة" / "الصامولة الدقيقة 0.008" / "المشقوقة")
     nut_disp = [p for p in displayed if str(p.family_code or "").upper() == "NUT"]
     if nut_disp:
         if any(w in norm for w in ("سداس", "مسدس", "hex", "-hn")):
             hn_nuts = [p for p in nut_disp if "-HN" in str(p.item_name or "").upper()]
             if hn_nuts:
-                if "0.008" in norm:
+                if wants_prec:
                     hn_prec = [p for p in hn_nuts if "0.008" in str(p.item_name or "")]
                     _add_unique([hn_prec[0] if hn_prec else hn_nuts[0]])
                 else:
@@ -2397,6 +2411,16 @@ def _select_displayed_by_descriptors(
             sn_nuts = [p for p in nut_disp if "-SN" in str(p.item_name or "").upper()]
             if sn_nuts:
                 _add_unique([sn_nuts[0]])
+        elif ("صامول" in norm or len(displayed) == len(nut_disp)) and wants_prec:
+            prec_n = [p for p in nut_disp if "0.008" in str(p.item_name or "")]
+            if prec_n:
+                _add_unique([prec_n[0]])
+        elif ("صامول" in norm or len(displayed) == len(nut_disp)) and any(
+            w in norm for w in ("عادي", "عادية", "عاديه", "العادية", "العاديه")
+        ):
+            std_n = [p for p in nut_disp if "0.008" not in str(p.item_name or "")]
+            if std_n:
+                _add_unique([std_n[0]])
 
     # 5. Spanner selector ("المفتاح" / "مفتاح ربط")
     spanner_disp = [p for p in displayed if str(p.family_code or "").upper() == "SPANNER"]
@@ -2423,6 +2447,21 @@ def resolve_displayed_references(
         pos_set = set(reader_out.referenced_displayed_positions)
         matched = [p for p in displayed if p.position in pos_set]
         if matched:
+            # Allow descriptor / standard-vs-precision narrowing when multi-position ref maps to 2+ items
+            # (NEVER narrow on comparison questions like "ايه الفرق بينهم"!)
+            if len(matched) >= 2 and message and not _is_explicit_comparison_question(message):
+                narrowed = _select_displayed_by_descriptors(message, matched)
+                if narrowed:
+                    return narrowed, False
+                fams = {str(p.family_code or "").upper() for p in matched}
+                if len(matched) == 2 and len(fams) == 1 and next(iter(fams)) in ("NUT", "COLLET"):
+                    prec_items = [p for p in matched if "0.008" in str(p.item_name or "")]
+                    std_items = [p for p in matched if "0.008" not in str(p.item_name or "")]
+                    if len(prec_items) == 1 and len(std_items) == 1:
+                        norm_m = normalize_digits(message).lower()
+                        if any(w in norm_m for w in PRECISION_VARIANT_WORDS):
+                            return prec_items, False
+                        return std_items, False
             return matched, False
 
     # 1b. Natural Arabic variant/material/cheapest selectors from customer message
@@ -4451,15 +4490,24 @@ class CoreEngine:
                     )
 
         # Preserve state.displayed_products with matched_disp FIRST (so next-turn "ايه الفرق بينهم"
-        # compares the exact 2 cutting-bit variants!) followed by newly matched add-on items.
+        # compares the exact 2 cutting-bit variants!) followed by deduplicated newly matched add-on items.
         combined_displayed: List[DisplayedProduct] = []
+        seen_comb_skus: Set[str] = set()
         pos_i = 1
         for p in matched_disp[:4]:
+            sku_k = str(p.sku or "").strip().upper()
+            if sku_k in seen_comb_skus:
+                continue
+            seen_comb_skus.add(sku_k)
             pc = p.model_copy(deep=True)
             pc.position = pos_i
             combined_displayed.append(pc)
             pos_i += 1
         for ap in addon_displayed:
+            sku_k = str(ap.sku or "").strip().upper()
+            if sku_k in seen_comb_skus:
+                continue
+            seen_comb_skus.add(sku_k)
             apc = ap.model_copy(deep=True)
             apc.position = pos_i
             combined_displayed.append(apc)
@@ -4472,15 +4520,24 @@ class CoreEngine:
             if confirmed_qty and confirmed_qty > 0:
                 _upsert_cart_item(state, combined_displayed[0], int(confirmed_qty))
 
-        # Cumulative cart upsert for any uniquely resolved (1-variant) addon item (e.g. single ER32 8mm collet)
+        # Cumulative cart upsert for any uniquely resolved (1-SKU) addon item (e.g. single ER32 8mm collet).
+        # Deduplicate fam_prods by SKU so duplicate addon groups never block single-SKU cart upsert!
         # Strict Quantity Isolation Guard: NEVER borrow cutting bit's confirmed_qty onto an addon!
-        addon_by_fam: Dict[str, List[DisplayedProduct]] = {}
+        addon_by_fam: Dict[str, Dict[str, DisplayedProduct]] = {}
         for ap in addon_displayed:
-            addon_by_fam.setdefault(str(ap.family_code or "").upper(), []).append(ap)
+            fam_k = str(ap.family_code or "").upper()
+            sku_k = str(ap.sku or "").strip().upper()
+            if fam_k and sku_k:
+                addon_by_fam.setdefault(fam_k, {}).setdefault(sku_k, ap)
+        seen_upserted_addon_fams: Set[str] = set()
         for ag in addon_groups:
             ag_fam = str(ag.requested.family_code or "").upper()
-            fam_prods = addon_by_fam.get(ag_fam) or []
-            if len(fam_prods) == 1:
+            if not ag_fam or ag_fam in seen_upserted_addon_fams:
+                continue
+            unique_skus = addon_by_fam.get(ag_fam) or {}
+            if len(unique_skus) == 1:
+                seen_upserted_addon_fams.add(ag_fam)
+                only_addon = next(iter(unique_skus.values()))
                 ag_qty = (
                     int(ag.requested.quantity)
                     if (
@@ -4490,7 +4547,7 @@ class CoreEngine:
                     )
                     else 1
                 )
-                _upsert_cart_item(state, fam_prods[0], ag_qty)
+                _upsert_cart_item(state, only_addon, ag_qty)
 
         needs_bit_choice = len(matched_disp) >= 2
         cart_status_summary = {

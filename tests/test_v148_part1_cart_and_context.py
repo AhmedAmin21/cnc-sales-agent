@@ -89,7 +89,7 @@ class StubERP:
         "H-102599": 195.0,
         "ERC-100200": 140.0,
         "ERHN-100286": 150.0,
-        "ERHN-100179": 260.0,
+        "ERHN-100179": 200.0,
         # Flow 4: MDF solid carbide + CW cheaper tier + ER20 collets/nuts
         "C-101386": 665.0,
         "C-101962": 550.0,
@@ -801,6 +801,229 @@ class TestV148Part1CartAndContext(unittest.TestCase):
         r1, _ = eng.run_turn("عايز بنطة ألومنيوم 6 ملي كعب 6", session_id="s_neg4")
         self.assertEqual(r1.dialog_rule_fired, "smart_grouped_products")
         self.assertIsNone(w.decisions[-1].active_skill)
+
+    # ------------------------------------------------------------------
+    # FLOW-3 DEDUP & MULTI-POSITION DESCRIPTOR NARROWING TESTS
+    # ------------------------------------------------------------------
+
+    def test_pos_5_duplicate_addon_collet_sku_still_upserts_erc100200(self) -> None:
+        """Flow 3 T2: duplicate COLLET specs yielding ERC-100200 twice still dedupe & upsert ERC-100200 (1x140)."""
+        st1 = SessionState(
+            session_id="s_f3_dup",
+            active_intent="direct_product",
+            displayed_products=[
+                DisplayedProduct(
+                    position=1,
+                    sku="H-102599",
+                    item_name="HSS-REM8-3F-D8-UM-100-40-CH-M2",
+                    family_code="REM",
+                    family_name_ar="بنطة تكسير مشرشرة",
+                    material_code="HSS",
+                    specs={"ced_mm": 8.0, "shank_d_mm": 8.0, "cel_mm": 40.0, "family_code": "REM"},
+                    price_egp=165.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=2,
+                    sku="H-100609",
+                    item_name="HSS-REM8-2F-D8-UM-100-40-M2",
+                    family_code="REM",
+                    family_name_ar="بنطة تكسير مشرشرة",
+                    material_code="HSS",
+                    specs={"ced_mm": 8.0, "shank_d_mm": 8.0, "cel_mm": 30.0, "family_code": "REM"},
+                    price_egp=145.0,
+                    available_qty=10.0,
+                ),
+            ],
+        )
+        # Simulate Reader emitting TWO COLLET items (both matching ERC-100200!)
+        t2_reader = ReaderOutput(
+            intent="product_followup",
+            quantity=3,
+            referenced_displayed_positions=[2],
+            items=[
+                RequestedItemSpec(family_code="REM", quantity=3, field_sources={"quantity": "explicit"}),
+                RequestedItemSpec(family_code="COLLET", er_series="ER32", field_sources={"family_code": "explicit", "er_series": "explicit"}),
+                RequestedItemSpec(family_code="COLLET", shank_d_mm=8.0, er_series="ER32", field_sources={"family_code": "explicit", "shank_d_mm": "explicit", "er_series": "explicit"}),
+                RequestedItemSpec(family_code="NUT", er_series="ER32", field_sources={"family_code": "explicit", "er_series": "explicit"}),
+            ],
+        )
+        eng, _ = self._make_engine(
+            [t2_reader],
+            in_stock_only={"H-100609", "ERC-100200", "ERHN-100286", "ERHN-100179"},
+        )
+        r2, st2 = eng.run_turn(
+            "ماشي خلاص هاخد 3 قطع من أرخص واحدة، وزودلي معاهم كولت يركب عليها وصامولة ER32.",
+            session_id="s_f3_dup",
+            state=st1,
+        )
+        self.assertEqual(r2.dialog_rule_fired, "mixed_confirmed_and_addon_writer")
+        # Displayed SKUs must be deduplicated (ERC-100200 appears ONCE)
+        disp_skus = [p.sku for p in st2.displayed_products]
+        self.assertEqual(disp_skus.count("ERC-100200"), 1)
+        # Cart MUST contain both 3x H-100609 (435) AND 1x ERC-100200 (140)!
+        cart2 = {c.sku: (c.qty, c.line_total) for c in st2.quotation_cart}
+        self.assertEqual(cart2["H-100609"], (3, 435.0))
+        self.assertEqual(cart2["ERC-100200"], (1, 140.0))
+
+    def test_pos_6_multi_pos_ref_narrows_standard_hex_nut_and_preserves_725_total(self) -> None:
+        """Flow 3 T3-T4: multi-position ref [4, 5] on 'الصامولة السداسبة' narrows to 150 EGP -> 725 EGP total."""
+        st2 = SessionState(
+            session_id="s_f3_mp",
+            active_intent="product_followup",
+            displayed_products=[
+                DisplayedProduct(
+                    position=1,
+                    sku="H-100609",
+                    item_name="HSS-REM8-2F-D8-UM-100-40-M2",
+                    family_code="REM",
+                    family_name_ar="بنطة تكسير مشرشرة",
+                    material_code="HSS",
+                    specs={"ced_mm": 8.0, "shank_d_mm": 8.0, "cel_mm": 30.0, "family_code": "REM"},
+                    price_egp=145.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=2,
+                    sku="ERC-100200",
+                    item_name="ER32-Collet-D8",
+                    family_code="COLLET",
+                    family_name_ar="كولت ER32",
+                    material_code="ERC",
+                    specs={"shank_d_mm": 8.0, "er_series": "ER32", "family_code": "COLLET"},
+                    price_egp=140.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=4,
+                    sku="ERHN-100179",
+                    item_name="ER32-HN-0.008",
+                    family_code="NUT",
+                    family_name_ar="صامولة كولت ER32",
+                    material_code="ERHN",
+                    specs={"er_series": "ER32", "family_code": "NUT"},
+                    price_egp=200.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=5,
+                    sku="ERHN-100286",
+                    item_name="ER32-HN",
+                    family_code="NUT",
+                    family_name_ar="صامولة كولت ER32",
+                    material_code="ERHN",
+                    specs={"er_series": "ER32", "family_code": "NUT"},
+                    price_egp=150.0,
+                    available_qty=10.0,
+                ),
+            ],
+            quotation_cart=[
+                # Already confirmed in T2
+                __import__("src.schemas", fromlist=["CartItem"]).CartItem(
+                    sku="H-100609",
+                    item_name="HSS-REM8-2F-D8-UM-100-40-M2",
+                    label_ar="بنطة تكسير مشرشرة 8 مم كعب 8 سلاح 30",
+                    qty=3,
+                    unit_price=145.0,
+                    line_total=435.0,
+                ),
+                __import__("src.schemas", fromlist=["CartItem"]).CartItem(
+                    sku="ERC-100200",
+                    item_name="ER32-Collet-D8",
+                    label_ar="كولت ER32 مقاس 8 مم",
+                    qty=1,
+                    unit_price=140.0,
+                    line_total=140.0,
+                ),
+            ],
+        )
+        readers = [
+            # T3: Reader emits BOTH positions [4, 5] for "الصامولة السداسبة"
+            ReaderOutput(
+                intent="product_followup",
+                referenced_displayed_positions=[4, 5],
+            ),
+            # T4: additive quotation with customer info
+            ReaderOutput(
+                intent="quotation_request",
+                quantity=3,
+                affirms_previous=True,
+                customer_info=CustomerInfo(
+                    full_name="ورشة تجريبية",
+                    phone="01000000005",
+                    address="المنصورة",
+                ),
+            ),
+        ]
+        eng, _ = self._make_engine(readers)
+        r3, st3 = eng.run_turn("الصامولة السداسبة", session_id="s_f3_mp", state=st2)
+        self.assertEqual(r3.dialog_rule_fired, "displayed_reference_resolved_fast_path")
+        cart3 = {c.sku: (c.qty, c.unit_price, c.line_total) for c in st3.quotation_cart}
+        self.assertEqual(
+            cart3,
+            {
+                "H-100609": (3, 145.0, 435.0),
+                "ERC-100200": (1, 140.0, 140.0),
+                "ERHN-100286": (1, 150.0, 150.0),
+            },
+        )
+
+        r4, st4 = eng.run_turn(
+            "اه بس ضيف على الفاتورة 3 بنط اللي اتفقنا عليها باسم ورشة تجريبية – 01000000005 – المنصورة",
+            session_id="s_f3_mp",
+            state=st3,
+        )
+        self.assertEqual(r4.dialog_rule_fired, "quotation_draft_summary_confirm")
+        self.assertIn("725", "\n".join(r4.bubbles))
+        self.assertEqual(len(st4.quotation_cart), 3)
+
+    def test_neg_5_precision_nut_selects_200_and_comparison_still_routes_to_qa(self) -> None:
+        """Negative Guard 5: 'الصامولة الدقيقة 0.008' selects 200 EGP; 'ايه الفرق بينهم' stays on Q&A."""
+        st_pair = SessionState(
+            session_id="s_f3_prec",
+            active_intent="product_followup",
+            displayed_products=[
+                DisplayedProduct(
+                    position=4,
+                    sku="ERHN-100179",
+                    item_name="ER32-HN-0.008",
+                    family_code="NUT",
+                    family_name_ar="صامولة كولت ER32",
+                    material_code="ERHN",
+                    specs={"er_series": "ER32", "family_code": "NUT"},
+                    price_egp=200.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=5,
+                    sku="ERHN-100286",
+                    item_name="ER32-HN",
+                    family_code="NUT",
+                    family_name_ar="صامولة كولت ER32",
+                    material_code="ERHN",
+                    specs={"er_series": "ER32", "family_code": "NUT"},
+                    price_egp=150.0,
+                    available_qty=10.0,
+                ),
+            ],
+        )
+        # Part A: Precision nut request MUST select 200 EGP (ERHN-100179), NOT 150!
+        eng_a, _ = self._make_engine(
+            [ReaderOutput(intent="product_followup", referenced_displayed_positions=[4, 5])]
+        )
+        r_prec, st_prec = eng_a.run_turn("هاخد الصامولة الدقيقة 0.008", session_id="s_f3_prec_a", state=st_pair)
+        self.assertEqual(r_prec.dialog_rule_fired, "displayed_reference_resolved_fast_path")
+        self.assertIn("200", "\n".join(r_prec.bubbles))
+        self.assertNotIn("150", "\n".join(r_prec.bubbles))
+        self.assertEqual([(c.sku, c.unit_price) for c in st_prec.quotation_cart], [("ERHN-100179", 200.0)])
+
+        # Part B: Comparison question MUST still route to displayed_reference_qa_writer (never narrow/fast-path!)
+        eng_b, w_b = self._make_engine(
+            [ReaderOutput(intent="product_followup", referenced_displayed_positions=[4, 5])]
+        )
+        r_cmp, _ = eng_b.run_turn("ايه الفرق بينهم؟", session_id="s_f3_prec_b", state=st_pair)
+        self.assertEqual(r_cmp.dialog_rule_fired, "displayed_reference_qa_writer")
+        self.assertEqual(len(w_b.decisions[-1].resolved_products), 2)
 
 
 if __name__ == "__main__":
