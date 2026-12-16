@@ -271,11 +271,12 @@ class EgyptianWriter:
             if not self.settings.nous_api_key:
                 raise RuntimeError("NOUS_API_KEY is not set")
             url = f"{self.settings.nous_base_url}/chat/completions"
+            writer_model = self.settings.writer_model_for("nous")
             body = {
-                "model": self.settings.writer_model_for("nous"),
+                "model": writer_model,
                 "temperature": 0.2,
                 "max_tokens": 600,
-                "reasoning_effort": "minimal",
+                "reasoning_effort": "none" if "gpt-6" in writer_model.lower() else "minimal",
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {"role": "system", "content": self.system_prompt},
@@ -351,6 +352,7 @@ class EgyptianWriter:
         """
         t0 = time.perf_counter()
         writer_input: Dict[str, Any] = {
+            "output_format": "json",
             "customer_message": user_message,
             "commercial_stage": commercial_stage,
             "decision": decision.model_dump(exclude_none=True),

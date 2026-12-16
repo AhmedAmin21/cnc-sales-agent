@@ -12,3 +12,7 @@
 {"id": "SK_WS_02", "skill": "workshop_services", "category": "resharpening_feasibility_4mm", "message": "ينفع اسن بنط ال4مم", "prior_context": null, "expected_rule": "workshop_services_writer"}
 {"id": "SK_WS_03", "skill": "workshop_services", "category": "custom_manufacturing_pricing", "message": "طيب هحتاج تسعير تصنيع 6mm\n10mm\n12mm\n16mm", "prior_context": null, "expected_rule": "workshop_services_writer"}
 {"id": "SK_WS_04", "skill": "workshop_services", "category": "shipping_arrival_timing", "message": "لو شحنا انهاردة يوصل بكرة ولا بعد بكرة بأمر الله", "prior_context": null, "expected_rule": "workshop_services_writer"}
+{"id": "SK_TB_01", "skill": "troubleshooting_deep", "category": "snapping_6mm_shank6", "message": "6 ملي كعب 6 بتكسر في الشغل", "prior_context": null, "expected_rule": "troubleshooting_carbide_snap"}
+{"id": "SK_TB_02", "skill": "troubleshooting_deep", "category": "rapid_dulling", "message": "ضعيفه في شغلي وبتتلم بسرعه", "prior_context": null, "expected_rule": "troubleshooting_rapid_dulling"}
+{"id": "SK_TB_03", "skill": "troubleshooting_deep", "category": "snapping_3mm_repeat", "message": "السلام عليكم انا كنت طلبت بنط 3مم واشتغلت بيها بس المره دي البنط مش بتستحمل وبتتكسر بسرعه هل في بنط 3مم غير اخر انتاج ده", "prior_context": null, "expected_rule": "troubleshooting_carbide_snap"}
+{"id": "SK_TB_04", "skill": null, "category": "safety_smoke_fast_path", "message": "البنطة بتحرق الخشب وبتطلع دخان وأنا شغال على خشب طبيعي، أعمل إيه؟", "prior_context": null, "expected_rule": "safety_stop_immediate_fast_path"}
