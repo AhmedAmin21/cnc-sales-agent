@@ -1025,6 +1025,90 @@ class TestV148Part1CartAndContext(unittest.TestCase):
         self.assertEqual(r_cmp.dialog_rule_fired, "displayed_reference_qa_writer")
         self.assertEqual(len(w_b.decisions[-1].resolved_products), 2)
 
+    def test_pos_7_flow3_t2_item_qty_and_haakhod_never_hijacked_by_collet_qa(self) -> None:
+        """Commit A Guard 1: Flow 3 T2 with top-level quantity=None & items[0].quantity=3 + 'هاخد/زودلي' MUST NOT hit collet_technical_qa_writer."""
+        st1 = SessionState(
+            session_id="s_f3_qag",
+            active_intent="direct_product",
+            displayed_products=[
+                DisplayedProduct(
+                    position=1,
+                    sku="H-102599",
+                    item_name="HSS-REM8-3F-D8-UM-100-40-CH-M2",
+                    family_code="REM",
+                    family_name_ar="بنطة تكسير مشرشرة",
+                    material_code="HSS",
+                    specs={"ced_mm": 8.0, "shank_d_mm": 8.0, "cel_mm": 40.0, "family_code": "REM"},
+                    price_egp=165.0,
+                    available_qty=10.0,
+                ),
+                DisplayedProduct(
+                    position=2,
+                    sku="H-100609",
+                    item_name="HSS-REM8-2F-D8-UM-100-40-M2",
+                    family_code="REM",
+                    family_name_ar="بنطة تكسير مشرشرة",
+                    material_code="HSS",
+                    specs={"ced_mm": 8.0, "shank_d_mm": 8.0, "cel_mm": 30.0, "family_code": "REM"},
+                    price_egp=145.0,
+                    available_qty=10.0,
+                ),
+            ],
+        )
+        # Exact Reader variance observed live: top-level quantity=None, items[0].quantity=3!
+        t2_reader = ReaderOutput(
+            intent="product_followup",
+            quantity=None,
+            items=[
+                RequestedItemSpec(family_code="REM", quantity=3, field_sources={"quantity": "explicit"}),
+                RequestedItemSpec(family_code="COLLET", er_series="ER32", field_sources={"family_code": "explicit", "er_series": "explicit"}),
+                RequestedItemSpec(family_code="NUT", er_series="ER32", field_sources={"family_code": "explicit", "er_series": "explicit"}),
+            ],
+        )
+        eng, _ = self._make_engine(
+            [t2_reader],
+            in_stock_only={"H-100609", "ERC-100200", "ERHN-100286", "ERHN-100179"},
+        )
+        r2, st2 = eng.run_turn(
+            "ماشي خلاص هاخد 3 قطع من أرخص واحدة، وزودلي معاهم كولت يركب عليها وصامولة ER32.",
+            session_id="s_f3_qag",
+            state=st1,
+        )
+        self.assertNotEqual(r2.dialog_rule_fired, "collet_technical_qa_writer")
+        self.assertEqual(r2.dialog_rule_fired, "mixed_confirmed_and_addon_writer")
+        cart2 = {c.sku: (c.qty, c.line_total) for c in st2.quotation_cart}
+        self.assertEqual(cart2["H-100609"], (3, 435.0))
+        self.assertEqual(cart2["ERC-100200"], (1, 140.0))
+
+    def test_pos_8_er_series_scoped_to_tool_holding_never_leaks_onto_cutting_bit(self) -> None:
+        """Commit A Guard 2: confirmed ER20 inherits onto COLLET ONLY, never onto SEM/EM cutting bit."""
+        from src.engine import apply_number_and_unit_guard
+
+        st_er = SessionState(
+            session_id="s_er_scope",
+            confirmed_specs=RequestedItemSpec(
+                family_code="SEM",
+                workpiece="mdf",
+                ced_mm=6.0,
+                er_series="ER20",
+                field_sources={"er_series": "explicit"},
+            ),
+        )
+        r_out = ReaderOutput(
+            intent="direct_product",
+            items=[
+                RequestedItemSpec(family_code="SEM", tool_material="CW", ced_mm=6.0, field_sources={"family_code": "explicit", "tool_material": "explicit"}),
+                RequestedItemSpec(family_code="COLLET", shank_d_mm=6.0, field_sources={"family_code": "explicit", "shank_d_mm": "explicit"}),
+            ],
+        )
+        guarded, _, _ = apply_number_and_unit_guard(
+            r_out, ["هاخد البنطة كربيد ملحوم والكولت دقة 0.008"], state=st_er
+        )
+        sem_item = [it for it in guarded.items if it.family_code == "SEM"][0]
+        collet_item = [it for it in guarded.items if it.family_code == "COLLET"][0]
+        self.assertIsNone(sem_item.er_series)
+        self.assertEqual(collet_item.er_series, "ER20")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -985,7 +985,30 @@ def _is_pure_collet_technical_qa(message: str, guarded_out: ReaderOutput) -> boo
         return False
     if guarded_out.quantity is not None or guarded_out.wants_price or guarded_out.wants_images:
         return False
-    if any(b in norm for b in ("عاوز", "عايز", "محتاج", "بكام", "سعر", "سعرها", "سعره", "عندكم", "عندك", "هات")):
+    if any(it.quantity is not None and it.quantity > 0 for it in guarded_out.items):
+        return False
+    if any(
+        b in norm
+        for b in (
+            "عاوز",
+            "عايز",
+            "محتاج",
+            "بكام",
+            "سعر",
+            "سعرها",
+            "سعره",
+            "عندكم",
+            "عندك",
+            "هات",
+            "هاخد",
+            "زودلي",
+            "زود",
+            "ضيف",
+            "أضف",
+            "اضف",
+            "ابعتلي",
+        )
+    ) or bool(re.search(r"عايز\s+\d+", norm)):
         return False
     # Case A: 0.008 vs standard collet conceptual comparison
     if any(t in norm for t in COLLET_QA_TRIGGERS) and (
@@ -1612,6 +1635,7 @@ def apply_number_and_unit_guard(
         # Merge prior confirmed specs without letting inferred overwrite explicit
         if state and state.confirmed_specs and not guarded.topic_switch:
             cs = state.confirmed_specs
+            item_fam_u = str(item.family_code or "").upper()
             for fld in (
                 "family_code",
                 "tool_material",
@@ -1628,6 +1652,8 @@ def apply_number_and_unit_guard(
                 "er_series",
                 "board_thickness_mm",
             ):
+                if fld == "er_series" and item_fam_u not in TOOL_HOLDING_FAMILIES:
+                    continue
                 cur_val = getattr(item, fld, None)
                 cur_src = item.field_sources.get(fld)
                 prev_val = getattr(cs, fld, None)
