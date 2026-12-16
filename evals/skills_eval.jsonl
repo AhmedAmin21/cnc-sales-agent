@@ -16,3 +16,8 @@
 {"id": "SK_TB_02", "skill": "troubleshooting_deep", "category": "rapid_dulling", "message": "ضعيفه في شغلي وبتتلم بسرعه", "prior_context": null, "expected_rule": "troubleshooting_rapid_dulling"}
 {"id": "SK_TB_03", "skill": "troubleshooting_deep", "category": "snapping_3mm_repeat", "message": "السلام عليكم انا كنت طلبت بنط 3مم واشتغلت بيها بس المره دي البنط مش بتستحمل وبتتكسر بسرعه هل في بنط 3مم غير اخر انتاج ده", "prior_context": null, "expected_rule": "troubleshooting_carbide_snap"}
 {"id": "SK_TB_04", "skill": null, "category": "safety_smoke_fast_path", "message": "البنطة بتحرق الخشب وبتطلع دخان وأنا شغال على خشب طبيعي، أعمل إيه؟", "prior_context": null, "expected_rule": "safety_stop_immediate_fast_path"}
+{"id": "SK_PB_01", "skill": "profile_bits", "category": "cutting_forms_kitchen_12_7", "message": "عاوز بنطة حلية ضلفة مطبخ كعب 12.7", "prior_context": null, "expected_rule": "profile_index_matched_products"}
+{"id": "SK_PB_02", "skill": "profile_bits", "category": "burin_quarter_round_12_10", "message": "عندكم بنطة ربع دايرة قطر 12 كعب 10؟", "prior_context": null, "expected_rule": "profile_index_matched_products"}
+{"id": "SK_PB_03", "skill": "profile_bits", "category": "sharp_knife_bb_10_8", "message": "عاوز بنطة ضهر حية مقاس 10 كعب 8", "prior_context": null, "expected_rule": "profile_index_matched_products"}
+{"id": "SK_PB_04", "skill": "profile_bits", "category": "v_engraving_45_12_7", "message": "محتاج بنطة حرف V زاوية 45 كعب 12.7", "prior_context": null, "expected_rule": "profile_index_matched_products"}
+{"id": "SK_PB_05", "skill": "profile_bits", "category": "broad_profile_clarify", "message": "عاوز بنطة حلايا للخشب", "prior_context": null, "expected_rule": "profile_broad_clarify_writer"}

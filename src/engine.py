@@ -369,6 +369,204 @@ def load_troubleshooting() -> Dict[str, Any]:
         return yaml.safe_load(f) or {}
 
 
+@lru_cache(maxsize=1)
+def load_profile_index() -> List[Dict[str, Any]]:
+    """Load matched primary profile-bit visual index entries from data/profile_index.json once ($0.00)."""
+    idx_path = DATA_DIR / "profile_index.json"
+    if not idx_path.is_file():
+        return []
+    rows = json.loads(idx_path.read_text(encoding="utf-8"))
+    return [
+        r
+        for r in rows
+        if r.get("in_catalog") and not str(r.get("item_code") or "").endswith("_O")
+    ]
+
+
+@lru_cache(maxsize=1)
+def load_profile_index_by_sku() -> Dict[str, Dict[str, Any]]:
+    return {
+        str(r.get("item_code") or "").upper(): r
+        for r in load_profile_index()
+        if r.get("item_code")
+    }
+
+
+PROFILE_INDEX_FAMILIES = {"PROFILE", "BB", "SBN", "V"}
+STANDARD_NON_PROFILE_FAMILIES = {
+    "EM",
+    "FEM",
+    "SEM",
+    "REM",
+    "RSEM",
+    "BM",
+    "ALEM",
+    "ALV",
+    "BN",
+    "TBN",
+    "FBN",
+    "RBN",
+    "RE",
+    "M&G_TOOL",
+    "DRILL",
+    "HB",
+}
+
+
+def _norm_ar_profile(text: str) -> str:
+    s = normalize_digits(text or "").lower().strip()
+    return s.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا").replace("ة", "ه").replace("ى", "ي")
+
+
+def _extract_profile_v_angle(message: str, item: Optional[RequestedItemSpec]) -> Optional[float]:
+    if item and item.angle_deg is not None:
+        return float(item.angle_deg)
+    norm = _norm_ar_profile(message)
+    for pat in (
+        r"زاويه\s*(\d{2,3})",
+        r"(\d{2,3})\s*(?:درجه|°)",
+        r"\bv\s*(\d{2,3})\b",
+    ):
+        m = re.search(pat, norm, re.IGNORECASE)
+        if m:
+            val = float(m.group(1))
+            if 15.0 <= val <= 160.0:
+                return val
+    return None
+
+
+def _build_dual_profile_images(
+    sku: str,
+    label_ar: str,
+    erp_url: Optional[str],
+    drawing_path: Optional[str],
+) -> List[ImageAttachment]:
+    """Attach BOTH dimension drawing (`profile_drawing`) and real ERP photo (`erp_photo`) when available."""
+    imgs: List[ImageAttachment] = []
+    if drawing_path:
+        d_url = drawing_path if drawing_path.startswith("/") else f"/{drawing_path}"
+        imgs.append(
+            ImageAttachment(
+                sku=sku,
+                label_ar=f"{label_ar} — صورة الرسم بالمقاسات",
+                url=d_url,
+                kind="profile_drawing",
+                drawing_path=drawing_path,
+                erp_image_url=erp_url,
+            )
+        )
+    if erp_url:
+        imgs.append(
+            ImageAttachment(
+                sku=sku,
+                label_ar=f"{label_ar} — الصورة الحقيقية" if drawing_path else label_ar,
+                url=erp_url,
+                kind="erp_photo",
+                drawing_path=drawing_path,
+                erp_image_url=erp_url,
+            )
+        )
+    return imgs
+
+
+def _detect_profile_intent_and_group(
+    message: str,
+    items: Sequence[RequestedItemSpec],
+    guarded_out: ReaderOutput,
+) -> Tuple[bool, Optional[str], bool]:
+    """
+    Deterministically detect profile/decorative/V-engraving queries that belong to `data/profile_index.json`.
+    Returns `(is_profile_query, target_group, is_broad)`.
+    Strictly returns `(False, None, False)` for standard cutting bits (EM/FEM/SEM/REM/BM/ALEM/ALV/BN/TBN)
+    and tool-holding turns so they incur ZERO overhead (`active_skill=None`).
+    """
+    if not load_profile_index():
+        return False, None, False
+    if guarded_out.intent in (
+        "chitchat",
+        "company_info",
+        "troubleshooting",
+        "out_of_catalog",
+        "quotation_request",
+        "recommendation_confused",
+    ):
+        return False, None, False
+    if len(items) > 1:
+        return False, None, False
+
+    item = items[0] if items else None
+    fam = (item.family_code or "").upper() if item else ""
+    if fam in TOOL_HOLDING_FAMILIES:
+        return False, None, False
+    if item and item.exact_sku and item.exact_sku.upper() not in load_profile_index_by_sku():
+        return False, None, False
+
+    norm = _norm_ar_profile(message)
+    if any(w in norm for w in ("الومنيوم", "المونيوم", "الومنتال", "اليمنتال", "كلادينج")):
+        return False, None, False
+    if any(w in norm for w in ("كولت", "صامول", "تطويل", "اندميل", "اند ميل", "بول نوز", "بولنوز", "مبرد")):
+        return False, None, False
+
+    has_burin = any(k in norm for k in ("ربع دايره", "ربع دائره", "حفر كيرف", "كيرف", "دوران حافه", "1/4", "1-4", "burin"))
+    has_sharp = (
+        any(k in norm for k in ("ضهر حيه", "ظهر حيه", "كسر سوكه", "سكينه حاده", "sharp knife"))
+        or bool(re.search(r"\bbb\b", norm))
+    )
+    v_angle = _extract_profile_v_angle(message, item)
+    has_v = (
+        any(k in norm for k in ("حرف v", "بنطه v", "بنط v", "v-bit", "v bit", "v engraving", "كتابه ونقش"))
+        or (v_angle is not None and ("v" in norm or fam == "V" or "زاويه" in norm))
+    )
+    has_cf_specific = any(
+        k in norm
+        for k in (
+            "ضلفه مطبخ",
+            "ضلف مطبخ",
+            "مطبخ",
+            "مطابخ",
+            "ضلفه",
+            "ضلف",
+            "مقوس",
+            "كورنيشه",
+            "درجتين",
+            "حرف s",
+            "نصف دايره",
+            "نص دايره",
+            "مجري نص",
+            "بونطه غاطس",
+        )
+    )
+    has_generic_profile = any(
+        k in norm for k in ("حلايا", "حليه", "حليات", "تشكيل ابواب", "تشكيل الابواب", "تشكيل", "بروفايل")
+    )
+
+    if fam in STANDARD_NON_PROFILE_FAMILIES and not (has_burin or has_sharp or has_v or has_cf_specific or has_generic_profile):
+        return False, None, False
+
+    target_group: Optional[str] = None
+    if has_burin:
+        target_group = "1-4Burin"
+    elif has_sharp or fam == "BB":
+        target_group = "Sharp Knife"
+    elif has_v or fam == "V":
+        target_group = "V Engraving"
+    elif has_cf_specific:
+        target_group = "Cutting Forms"
+
+    is_profile = bool(target_group or has_generic_profile or fam in PROFILE_INDEX_FAMILIES)
+    if not is_profile:
+        return False, None, False
+
+    has_any_dim = bool(
+        (item and (item.ced_mm is not None or item.shank_d_mm is not None or item.cel_mm is not None or item.angle_deg is not None))
+        or v_angle is not None
+        or re.search(r"(?:كعب|قطر|مقاس)\s*\d+", norm)
+    )
+    # Broad profile request (e.g. "عاوز بنطة حلايا للخشب" or "بنطة تشكيل أبواب") -> clarify shape/photo + shank first
+    is_broad = (not has_any_dim) and (target_group is None)
+    return True, target_group, is_broad
+
+
 def normalize_digits(text: str) -> str:
     return text.translate(ARABIC_TO_LATIN_DIGITS)
 
@@ -1371,6 +1569,10 @@ def resolve_displayed_references(
     # 4. Single displayed product follow-up ("بكام دي؟" / "هات 2" when only 1 item was shown)
     if reader_out.intent == "product_followup" and len(displayed) == 1:
         return [displayed[0]], False
+
+    # 5. Image follow-up across displayed items ("ممكن صورة الرسم أو صورة البنطة؟")
+    if reader_out.intent == "product_followup" and reader_out.wants_images and not reader_out.quantity:
+        return list(displayed[:3]), False
 
     return [], False
 
@@ -2444,6 +2646,344 @@ class CoreEngine:
             secondary_answers_ar=secondary_answers,
         )
 
+    def _handle_profile_index_turn(
+        self,
+        *,
+        message: str,
+        items: Sequence[RequestedItemSpec],
+        guarded_out: ReaderOutput,
+        state: SessionState,
+        target_group: Optional[str],
+        is_broad: bool,
+        already_confirmed: Dict[str, Any],
+        secondary_answers: List[str],
+    ) -> Optional[Tuple[DialogDecision, List[ItemMatchGroup], Optional[str], float]]:
+        """
+        Deterministic Profile / Decorative / V-Engraving Visual Index Matcher (`data/profile_index.json`).
+        - Broad asks (no shape/width/shank): clarifies shape/photo + shank with `active_skill="profile_bits"`,
+          ZERO random SKU dump.
+        - Specific asks: scores against `data/profile_index.json`, checks live ERPNext stock/prices (hiding
+          0-stock items), returns top 2–4 matches, populates `displayed_products` with `drawing_path` +
+          `image_url`, and attaches dual visual assets (`profile_drawing` + `erp_photo`).
+        """
+        if is_broad:
+            state.pending_question_fields = ["profile_shape", "shank_d_mm"]
+            state.pending_spec_field = None
+            return (
+                DialogDecision(
+                    action="profile_broad_clarify",
+                    dialog_rule_fired="profile_broad_clarify_writer",
+                    fast_path=False,
+                    grouped_variants=[],
+                    missing_fields=["profile_shape", "shank_d_mm"],
+                    already_confirmed_specs=already_confirmed,
+                    active_skill="profile_bits",
+                    followup_context={
+                        "is_broad_profile_ask": True,
+                        "no_product_dump": True,
+                        "ask_shape_photo_and_shank_ar": (
+                            "الطلب عام بدون تحديد شكل الحلية أو المقاس. اذكر المجموعات باختصار واسأل في سؤال واحد فقط "
+                            "عن شكل الحلية المطلوب (أو يبعت صورة للشكل/الضلفة) ومقاس الكولت/الكعب عنده (8 أو 12 أو 12.7 مم) بدون عرض منتجات عشوائية."
+                        ),
+                    },
+                    secondary_answers_ar=secondary_answers,
+                ),
+                [],
+                None,
+                0.0,
+            )
+
+        index_rows = load_profile_index()
+        if not index_rows:
+            return None
+
+        item = items[0] if items else RequestedItemSpec()
+        norm_msg = _norm_ar_profile(message)
+
+        req_ced = float(item.ced_mm) if item.ced_mm is not None else None
+        req_shank = float(item.shank_d_mm) if item.shank_d_mm is not None else None
+        req_cel = float(item.cel_mm) if item.cel_mm is not None else None
+        v_angle = _extract_profile_v_angle(message, item)
+
+        # Fallback explicit-text parsing ONLY for numbers explicitly present in message
+        if req_shank is None:
+            m_sh = re.search(r"كعب\s*(\d+(?:\.\d+)?)", norm_msg)
+            if m_sh:
+                req_shank = float(m_sh.group(1))
+        if req_ced is None:
+            m_ced = re.search(r"(?:قطر|مقاس)\s*(\d+(?:\.\d+)?)", norm_msg)
+            if m_ced:
+                cand_ced = float(m_ced.group(1))
+                if req_shank is None or abs(cand_ced - req_shank) > 1e-4 or norm_msg.count(_fmt_num(cand_ced)) >= 2:
+                    req_ced = cand_ced
+
+        pool = list(index_rows)
+        if target_group:
+            grp_pool = [r for r in pool if r.get("catalog_group") == target_group]
+            if grp_pool:
+                pool = grp_pool
+
+        exact_spec_unavailable: List[Dict[str, Any]] = []
+
+        if v_angle is not None:
+            ang_str = _fmt_num(v_angle)
+            ang_pool = [
+                r
+                for r in pool
+                if f"زاوية {ang_str}" in (r.get("arabic_shape_tags") or [])
+                or re.search(rf"\bV{re.escape(ang_str)}(?:/|\b|-)", str(r.get("item_name") or ""), re.I)
+            ]
+            if ang_pool:
+                pool = ang_pool
+
+        if req_shank is not None:
+            sh_pool = [
+                r
+                for r in pool
+                if r.get("shank_d_mm") is not None and abs(float(r["shank_d_mm"]) - req_shank) < 0.05
+            ]
+            if sh_pool:
+                pool = sh_pool
+            else:
+                exact_spec_unavailable.append(
+                    {
+                        "field": "shank_d_mm",
+                        "requested_value": req_shank,
+                        "message_ar": f"كعب {_fmt_num(req_shank)} مم غير متاح في المجموعة دي، وأقرب الكعوب المتاحة:",
+                    }
+                )
+
+        # Tokenize normalized query for shape-tag overlap scoring
+        q_tokens = {tok for tok in re.findall(r"[a-z0-9\u0600-\u06ff]+", norm_msg) if len(tok) >= 2}
+        scored: List[Tuple[float, Dict[str, Any]]] = []
+        for r in pool:
+            sc = 0.0
+            tags = r.get("arabic_shape_tags") or []
+            desc_norm = _norm_ar_profile(str(r.get("short_visual_desc_ar") or ""))
+            for tg in tags:
+                tg_norm = _norm_ar_profile(str(tg))
+                if tg_norm and tg_norm in norm_msg:
+                    sc += 20.0
+                else:
+                    tg_toks = {t for t in tg_norm.split() if len(t) >= 2}
+                    overlap = len(tg_toks & q_tokens)
+                    if overlap:
+                        sc += 6.0 * overlap
+            if desc_norm:
+                desc_toks = {t for t in re.findall(r"[a-z0-9\u0600-\u06ff]+", desc_norm) if len(t) >= 3}
+                sc += 1.5 * len(desc_toks & q_tokens)
+
+            cw = r.get("cut_width_mm")
+            ch = r.get("cut_height_mm")
+            if req_ced is not None and cw is not None:
+                diff = abs(float(cw) - req_ced)
+                if diff < 0.1:
+                    sc += 45.0
+                elif diff <= 2.5:
+                    sc += 15.0
+                else:
+                    sc -= min(15.0, diff * 0.5)
+            if req_cel is not None and ch is not None:
+                diff_h = abs(float(ch) - req_cel)
+                if diff_h < 0.5:
+                    sc += 15.0
+            if cw is not None:
+                sc += 2.0
+            scored.append((sc, r))
+
+        scored.sort(key=lambda pair: (-pair[0], float(pair[1].get("cut_width_mm") or 999.0), str(pair[1].get("item_code") or "")))
+        top_pool = [r for _, r in scored[:16]]
+        skus = [str(r["item_code"]) for r in top_pool]
+
+        live_map, erp_err, erp_ms = self.erp.fetch_items_live(skus)
+        if erp_err and not live_map:
+            return (
+                DialogDecision(
+                    action="infra_error",
+                    dialog_rule_fired="erp_error_honest_fallback",
+                    fast_path=True,
+                    fast_path_bubbles=[
+                        "معلش يا هندسة سيستم المخزن والأسعار فيه عطل مؤقت حالياً، مش هقدر أأكد السعر أو التوفر دلوقتي. جرب تاني بعد دقيقتين."
+                    ],
+                    error_message_ar=erp_err,
+                ),
+                [],
+                erp_err,
+                erp_ms,
+            )
+
+        in_stock_rows: List[Tuple[Dict[str, Any], ERPItemLive]] = []
+        for r in top_pool:
+            sku = str(r["item_code"])
+            lv = live_map.get(sku)
+            if lv and lv.in_stock and lv.unreserved_stock > 0 and not lv.disabled:
+                in_stock_rows.append((r, lv))
+
+        if not in_stock_rows:
+            return (
+                DialogDecision(
+                    action="out_of_stock_notice",
+                    dialog_rule_fired="exact_out_of_stock_no_misleading_substitute",
+                    out_of_stock_details=[
+                        {
+                            "requested": {
+                                "profile_group": target_group,
+                                "cut_width_mm": req_ced,
+                                "shank_d_mm": req_shank,
+                                "v_angle": v_angle,
+                            },
+                            "has_same_app_alternatives": False,
+                        }
+                    ],
+                    exact_spec_unavailable=exact_spec_unavailable,
+                    active_skill="profile_bits",
+                    requested_qty=guarded_out.quantity,
+                ),
+                [],
+                erp_err,
+                erp_ms,
+            )
+
+        # If explicit cut width matched in-stock items, narrow to exact-width matches so we don't pad unrelated widths
+        if req_ced is not None:
+            exact_ced_in_stock = [
+                (r, lv)
+                for r, lv in in_stock_rows
+                if r.get("cut_width_mm") is not None and abs(float(r["cut_width_mm"]) - req_ced) < 0.1
+            ]
+            if exact_ced_in_stock:
+                in_stock_rows = exact_ced_in_stock
+            else:
+                exact_spec_unavailable.append(
+                    {
+                        "field": "ced_mm",
+                        "requested_value": req_ced,
+                        "message_ar": f"قطر {_fmt_num(req_ced)} مم غير متاح حالياً، وأقرب المقاسات المتاحة:",
+                    }
+                )
+
+        picked = in_stock_rows[:4]
+
+        grouped_lines: List[GroupedVariantLine] = []
+        new_displayed: List[DisplayedProduct] = []
+        v_prices: List[float] = []
+        v_skus: List[str] = []
+        r_stocks: List[float] = []
+        dual_images: List[ImageAttachment] = []
+        shortfalls: List[Dict[str, Any]] = []
+        cat_by_sku = load_catalog_by_sku()
+        has_wide_bit = False
+
+        for pos, (rec, lv) in enumerate(picked, start=1):
+            sku = str(rec["item_code"])
+            fam = str(rec.get("family_code") or "PROFILE")
+            cat_it = cat_by_sku.get(sku.upper()) or {}
+            mat_code = str(cat_it.get("material_code") or "CW")
+            cw = rec.get("cut_width_mm")
+            ch = rec.get("cut_height_mm")
+            sh = rec.get("shank_d_mm")
+            if cw is not None and float(cw) >= 25.0:
+                has_wide_bit = True
+
+            desc_ar = str(rec.get("short_visual_desc_ar") or FAMILY_NAMES_AR.get(fam, "بنطة حلية")).strip()
+            dim_parts = []
+            if cw is not None:
+                dim_parts.append(f"قطر {_fmt_num(cw)} مم")
+            if sh is not None:
+                dim_parts.append(f"كعب {_fmt_num(sh)} مم")
+            if ch is not None:
+                dim_parts.append(f"ارتفاع سلاح {_fmt_num(ch)} مم")
+            dim_suffix = "، ".join(dim_parts)
+            label_ar = desc_ar if (dim_suffix and dim_parts[0] in desc_ar) else (f"{desc_ar} ({dim_suffix})" if dim_suffix else desc_ar)
+
+            erp_url = lv.image_url or rec.get("erp_image_url")
+            d_path = rec.get("drawing_path")
+
+            is_shortfall = bool(guarded_out.quantity and 0 < lv.unreserved_stock < guarded_out.quantity)
+            if is_shortfall:
+                shortfalls.append({"requested_qty": guarded_out.quantity, "available_qty": lv.unreserved_stock})
+
+            variant_row = {
+                "sku": sku,
+                "cel_mm": ch,
+                "oal_mm": rec.get("total_length_mm"),
+                "price_egp": lv.price_egp,
+                "available_qty": lv.unreserved_stock,
+                "drawing_path": d_path,
+                "erp_image_url": erp_url,
+                "arabic_shape_tags": rec.get("arabic_shape_tags") or [],
+            }
+            grouped_lines.append(
+                GroupedVariantLine(
+                    group_label_ar=label_ar,
+                    family_code=fam,
+                    material_code=mat_code,
+                    ced_mm=cw,
+                    shank_d_mm=sh,
+                    variants=[variant_row],
+                    stock_shortfall=is_shortfall,
+                    requested_qty=guarded_out.quantity,
+                    max_available_qty=lv.unreserved_stock,
+                )
+            )
+            new_displayed.append(
+                DisplayedProduct(
+                    position=pos,
+                    sku=sku,
+                    item_name=str(rec.get("item_name") or sku),
+                    family_code=fam,
+                    family_name_ar=desc_ar,
+                    material_code=mat_code,
+                    specs={
+                        "ced_mm": cw,
+                        "shank_d_mm": sh,
+                        "cel_mm": ch,
+                        "oal_mm": rec.get("total_length_mm"),
+                        "catalog_group": rec.get("catalog_group"),
+                    },
+                    price_egp=lv.price_egp,
+                    available_qty=lv.unreserved_stock,
+                    image_url=erp_url,
+                    drawing_path=d_path,
+                    visual_desc_ar=desc_ar,
+                )
+            )
+            if lv.price_egp is not None:
+                v_prices.append(lv.price_egp)
+            v_skus.append(sku)
+            r_stocks.append(lv.unreserved_stock)
+            dual_images.extend(_build_dual_profile_images(sku, label_ar, erp_url, d_path))
+
+        state.displayed_products = new_displayed
+        state.pending_question_fields = []
+        state.pending_spec_field = None
+        state.last_asked_missing_sig = None
+
+        return (
+            DialogDecision(
+                action="show_products",
+                dialog_rule_fired="profile_index_matched_products",
+                grouped_variants=grouped_lines,
+                exact_spec_unavailable=exact_spec_unavailable,
+                stock_shortfalls=shortfalls,
+                verified_prices=v_prices,
+                verified_skus=v_skus,
+                recommended_stocks=r_stocks,
+                images_to_attach=dual_images,
+                active_skill="profile_bits",
+                followup_context={
+                    "dual_visual_attached": True,
+                    "wide_profile_safety_needed": has_wide_bit,
+                    "profile_group": target_group,
+                },
+                secondary_answers_ar=secondary_answers,
+                requested_qty=guarded_out.quantity,
+            ),
+            [],
+            erp_err,
+            erp_ms,
+        )
+
     def build_dialog_decision(
         self,
         message: str,
@@ -2972,8 +3512,12 @@ class CoreEngine:
                     lines.append(f"- {desc}: {price_str}")
                     v_skus.append(p.sku)
                     r_stocks.append(p.available_qty)
-                    if guarded_out.wants_images and p.image_url:
-                        images.append(ImageAttachment(sku=p.sku, label_ar=desc, url=p.image_url))
+                    if guarded_out.wants_images or any(w in _norm_ar_profile(message) for w in ("صوره الرسم", "الرسم", "صورها", "صورتها", "صوره")):
+                        prof_rec = load_profile_index_by_sku().get(p.sku.upper())
+                        d_path = p.drawing_path or (prof_rec.get("drawing_path") if prof_rec else None)
+                        e_url = p.image_url or (prof_rec.get("erp_image_url") if prof_rec else None)
+                        if d_path or e_url:
+                            images.extend(_build_dual_profile_images(p.sku, desc, e_url, d_path))
 
                 state.last_resolved_product = matched_disp[0]
                 if guarded_out.quantity:
@@ -3018,6 +3562,26 @@ class CoreEngine:
                 None,
                 0.0,
             )
+
+        # 9b. Deterministic Profile / Decorative / V-Engraving Visual Index Matcher (`data/profile_index.json`)
+        #     Attaches `active_skill="profile_bits"` and dual visual assets (drawing + real ERP photo).
+        #     Strictly bypassed for standard cutting bits (EM/FEM/SEM/REM/BM/ALEM/ALV/BN/TBN) -> 0 extra tokens.
+        is_profile_q, prof_group, prof_is_broad = _detect_profile_intent_and_group(
+            message, guarded_out.items, guarded_out
+        )
+        if is_profile_q:
+            prof_res = self._handle_profile_index_turn(
+                message=message,
+                items=guarded_out.items,
+                guarded_out=guarded_out,
+                state=state,
+                target_group=prof_group,
+                is_broad=prof_is_broad,
+                already_confirmed=already_confirmed,
+                secondary_answers=secondary_answers,
+            )
+            if prof_res is not None:
+                return prof_res
 
         # Track optional On-Demand Skill (strictly None on standard catalog/spec/quotation turns!)
         selected_skill: Optional[str] = None
