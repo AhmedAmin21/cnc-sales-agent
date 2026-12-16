@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -491,7 +492,20 @@ def _detect_profile_intent_and_group(
         "recommendation_confused",
     ):
         return False, None, False
-    if len(items) > 1:
+    all_items_profile = bool(items) and all(
+        (str(it.family_code or "").upper() in PROFILE_INDEX_FAMILIES)
+        for it in items
+    )
+    any_item_has_dim = any(
+        (
+            it.ced_mm is not None
+            or it.shank_d_mm is not None
+            or it.cel_mm is not None
+            or it.angle_deg is not None
+        )
+        for it in items
+    )
+    if len(items) > 1 and not (all_items_profile and not any_item_has_dim):
         return False, None, False
 
     item = items[0] if items else None
@@ -543,28 +557,34 @@ def _detect_profile_intent_and_group(
     if fam in STANDARD_NON_PROFILE_FAMILIES and not (has_burin or has_sharp or has_v or has_cf_specific or has_generic_profile):
         return False, None, False
 
-    target_group: Optional[str] = None
-    if has_burin:
-        target_group = "1-4Burin"
-    elif has_sharp or fam == "BB":
-        target_group = "Sharp Knife"
-    elif has_v or fam == "V":
-        target_group = "V Engraving"
-    elif has_cf_specific:
-        target_group = "Cutting Forms"
+    matched_groups = [
+        g_name
+        for flag, g_name in (
+            (has_burin, "1-4Burin"),
+            (has_sharp or any(str(it.family_code or "").upper() == "BB" for it in items), "Sharp Knife"),
+            (has_v or fam == "V", "V Engraving"),
+            (has_cf_specific, "Cutting Forms"),
+        )
+        if flag
+    ]
+    target_group: Optional[str] = matched_groups[0] if len(matched_groups) == 1 else None
 
-    is_profile = bool(target_group or has_generic_profile or fam in PROFILE_INDEX_FAMILIES)
+    is_profile = bool(matched_groups or has_generic_profile or fam in PROFILE_INDEX_FAMILIES or all_items_profile)
     if not is_profile:
         return False, None, False
 
     has_any_dim = bool(
-        (item and (item.ced_mm is not None or item.shank_d_mm is not None or item.cel_mm is not None or item.angle_deg is not None))
+        any_item_has_dim
         or v_angle is not None
         or re.search(r"(?:كعب|قطر|مقاس)\s*\d+", norm)
     )
-    # Broad profile request (e.g. "عاوز بنطة حلايا للخشب" or "بنطة تشكيل أبواب") -> clarify shape/photo + shank first
-    is_broad = (not has_any_dim) and (target_group is None)
-    return True, target_group, is_broad
+    asks_broad_shapes = any(k in norm for k in ("الاشكال", "اشكال", "ابعتلي الاشكال", "تبعتلي الاشكال"))
+    # Broad profile request (e.g. "عاوز بنطة حلايا للخشب" or "حلية ضلفة مطبخ أو ضهر حية... الأشكال")
+    # -> clarify shape/photo + shank first with profile_bits skill, ZERO cutting-bit dump!
+    is_broad = (not has_any_dim) and (
+        target_group is None or len(matched_groups) >= 2 or asks_broad_shapes or (len(items) > 1 and all_items_profile)
+    )
+    return True, (None if is_broad else target_group), is_broad
 
 
 def normalize_digits(text: str) -> str:
@@ -950,6 +970,200 @@ def _select_once_per_session_fact(
             state.shown_facts.append(fact_id)
             return fact_text
     return None
+
+
+def _is_explicit_comparison_question(message: str) -> bool:
+    """True when customer asks to compare or explain differences between displayed options."""
+    norm = normalize_digits(message or "").lower()
+    return any(
+        cue in norm
+        for cue in (
+            "ايه الفرق",
+            "إيه الفرق",
+            "الفرق بينهم",
+            "الفرق بين",
+            "الفرق ايه",
+            "الفرق إيه",
+            "فرق بينهم",
+            "فرق بين",
+            "أنهي أحسن",
+            "انهي احسن",
+            "أنهي أفضل",
+            "انهي افضل",
+            "أنهي واحد أحسن",
+            "انهي واحد احسن",
+            "انهي واحدة احسن",
+            "أنهي واحدة أحسن",
+            "مقارنة بين",
+            "مقارنه بين",
+        )
+    )
+
+
+def _is_product_availability_or_price_question(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> bool:
+    """True when the customer is asking about product availability/price rather than creating a quotation."""
+    if _has_new_customer_info(guarded_out.customer_info, state.customer_info):
+        return False
+    norm = normalize_digits(message or "").lower()
+    if any(
+        kw in norm
+        for kw in ("عرض سعر", "عرض السعر", "فاتورة", "فاتوره", "سجل الاوردر", "سجل الأوردر", "أأكد", "اكد")
+    ):
+        return False
+    asks_avail_or_price = (
+        any(kw in norm for kw in ("عندك", "عندكم", "موجود", "متاح", "بكام", "سعر", "أسعار", "اسعار"))
+        or bool(guarded_out.wants_price)
+        or bool(guarded_out.is_existence_check)
+    )
+    return asks_avail_or_price
+
+
+def _has_new_addon_items_vs_displayed(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> bool:
+    """
+    True when displayed_products exist AND the customer turn introduces a new item/family
+    not represented in the currently displayed items (e.g., confirming a cutting bit AND
+    adding a collet/nut/ER20/ER25 in the same turn).
+    """
+    if not state.displayed_products:
+        return False
+    disp_fams = {str(p.family_code or "").upper() for p in state.displayed_products if p.family_code}
+    disp_has_th = bool(disp_fams & TOOL_HOLDING_FAMILIES)
+    norm = normalize_digits(message or "").lower()
+    mentions_th = (
+        any(w in norm for w in ("كولت", "صامولة", "صاموله", "صواميل", "تطويلة", "تطويله", "مفتاح كولت", "مفتاح صامولة", "مفتاح صاموله"))
+        or (_extract_er_series(message) is not None)
+    )
+    if (not disp_has_th) and mentions_th:
+        return True
+    item_fams = {str(it.family_code or "").upper() for it in guarded_out.items if it.family_code}
+    if (not disp_has_th) and bool(item_fams & TOOL_HOLDING_FAMILIES):
+        return True
+    # Also detect 2+ distinct incompatible families introduced in the same turn
+    if len(guarded_out.items) >= 2:
+        for it in guarded_out.items:
+            f = str(it.family_code or "").upper()
+            if not f:
+                continue
+            if f in TOOL_HOLDING_FAMILIES and not disp_has_th:
+                return True
+            if disp_fams and f not in disp_fams and not any(
+                f in FAMILY_COMPATIBILITY.get(df, {df}) for df in disp_fams
+            ):
+                return True
+    return False
+
+
+def _enrich_displayed_summary_for_qa(products: Sequence[DisplayedProduct]) -> List[Dict[str, Any]]:
+    """Build rich, factual per-SKU summaries (including alloy/tier/source) for Writer comparison Q&A."""
+    cat_by_sku = load_catalog_by_sku()
+    rows: List[Dict[str, Any]] = []
+    for p in products:
+        cat = cat_by_sku.get(str(p.sku or "").strip().upper()) or {}
+        src_type = str(cat.get("source_type") or "").strip().lower()
+        src_ar = "تصنيع الرواد" if src_type == "manufactured" else ("مستوردة" if src_type == "purchased" else None)
+        entry: Dict[str, Any] = {
+            "position": p.position,
+            "family": p.family_name_ar,
+            "material": p.material_code,
+            "tool_material_ar": cat.get("tool_material_ar"),
+            "alloy_brand": cat.get("alloy_brand"),
+            "source_type_ar": src_ar,
+            "price_tier": cat.get("price_tier"),
+            "price_tier_ar": cat.get("price_tier_ar"),
+            "ced_mm": p.specs.get("ced_mm"),
+            "shank_d_mm": p.specs.get("shank_d_mm"),
+            "cel_mm": p.specs.get("cel_mm"),
+            "oal_mm": p.specs.get("oal_mm") or cat.get("oal_mm"),
+            "flutes": p.specs.get("flutes") or cat.get("flutes"),
+            "milling_direction": cat.get("milling_direction"),
+            "er_series": p.specs.get("er_series") or cat.get("er_series"),
+            "price_egp": p.price_egp,
+            "available_qty": p.available_qty,
+        }
+        rows.append({k: v for k, v in entry.items() if v is not None})
+    return rows
+
+
+@dataclass
+class FastPathPrecedence:
+    """Centralized fast-path eligibility guard evaluated once per turn before any fast-path fires."""
+
+    allow_quotation_collect: bool
+    allow_chitchat_greeting: bool
+    allow_displayed_ref_fast_path: bool
+    allow_browse_escape: bool
+    is_comparison_question: bool
+    has_new_addon_items: bool
+    is_explicit_workshop_service: bool
+    workshop_service_topics: List[str]
+    is_decorative_profile_browse: bool
+    is_product_availability_or_price_question: bool
+
+
+def _compute_fast_path_precedence(
+    message: str,
+    guarded_out: ReaderOutput,
+    state: SessionState,
+) -> FastPathPrecedence:
+    """Evaluate ONE centralized precedence guard before any fast-path can fire."""
+    ws_topics = _detect_workshop_service_topics(message, guarded_out)
+    is_explicit_ws = any(
+        t in ("resharpening", "bit_shortening", "custom_manufacturing", "catalog_pdf")
+        for t in ws_topics
+    )
+    is_comp = _is_explicit_comparison_question(message)
+    has_addons = _has_new_addon_items_vs_displayed(message, guarded_out, state)
+    is_prof_q, _, prof_is_broad = _detect_profile_intent_and_group(
+        message, guarded_out.items, guarded_out
+    )
+    is_deco_browse = bool(is_prof_q and prof_is_broad)
+    is_avail_or_price = _is_product_availability_or_price_question(message, guarded_out, state)
+
+    # Unresolved new items block quotation_collect_customer_info unless customer is submitting info/confirming draft
+    has_new_cust = _has_new_customer_info(guarded_out.customer_info, state.customer_info)
+    cart_fams = {
+        str((load_catalog_by_sku().get(c.sku.upper()) or {}).get("family_code") or "").upper()
+        for c in state.quotation_cart
+    }
+    resolved_fam = (
+        str(state.last_resolved_product.family_code or "").upper()
+        if state.last_resolved_product
+        else ""
+    )
+    has_unresolved_new_items = (
+        not has_new_cust
+        and not state.pending_quotation_confirmation
+        and (
+            has_addons
+            or any(
+                str(it.family_code or "").upper() not in cart_fams
+                and str(it.family_code or "").upper() != resolved_fam
+                for it in guarded_out.items
+                if it.family_code
+            )
+        )
+    )
+
+    return FastPathPrecedence(
+        allow_quotation_collect=(not is_avail_or_price) and (not has_unresolved_new_items),
+        allow_chitchat_greeting=(not is_explicit_ws) and (not bool(ws_topics)),
+        allow_displayed_ref_fast_path=(not is_comp) and (not has_addons),
+        allow_browse_escape=(not is_deco_browse),
+        is_comparison_question=is_comp,
+        has_new_addon_items=has_addons,
+        is_explicit_workshop_service=is_explicit_ws,
+        workshop_service_topics=ws_topics,
+        is_decorative_profile_browse=is_deco_browse,
+        is_product_availability_or_price_question=is_avail_or_price,
+    )
 
 
 def _is_incompatible_family_or_op_switch(
@@ -1982,7 +2196,11 @@ def _detect_workshop_service_topics(message: str, reader_out: ReaderOutput) -> L
         if name not in found:
             found.append(name)
 
-    if topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text):
+    # Guard "سن واحد" / "1 سن" (1-flute cutting bit) from ever false-triggering resharpening
+    is_single_flute_only = bool(re.search(r"(?:سن\s+واحد|1\s*سن|سن\s*1)", text)) and not bool(
+        re.search(r"(?:سن\s+(?:ال)?بنط|سن\s+للبنط|إعادة\s+سن|اعاد[ةه]\s+سن|شحذ|تسنين|\bresharpen\w*)", text, re.IGNORECASE)
+    )
+    if (not is_single_flute_only) and (topic == "resharpening" or WORKSHOP_RESHARPENING_RE.search(text)):
         _add("resharpening")
     if topic in ("bit_shortening", "shortening") or WORKSHOP_BIT_SHORTENING_RE.search(text):
         _add("bit_shortening")
@@ -3091,15 +3309,12 @@ class CoreEngine:
             if sku_dec is not None:
                 return sku_dec, [], None, 0.0
 
-        # Pre-compute deterministic workshop service topics so custom manufacturing / resharpening /
-        # bit shortening inquiries (e.g. "تسعير تصنيع 6mm 10mm") are never hijacked by empty-cart quotation.
-        ws_service_topics = _detect_workshop_service_topics(message, guarded_out)
-        is_explicit_workshop_service = any(
-            t in ("resharpening", "bit_shortening", "custom_manufacturing", "catalog_pdf")
-            for t in ws_service_topics
-        )
+        # Unified Fast-Path Precedence Guard (evaluated ONCE before any fast-path can fire)
+        precedence = _compute_fast_path_precedence(message, guarded_out, state)
+        ws_service_topics = precedence.workshop_service_topics
+        is_explicit_workshop_service = precedence.is_explicit_workshop_service
 
-        # 3. Phase 4 Controlled Draft Quotation Workflow (Fix #1: NEVER hijack unrelated product/SKU questions!)
+        # 3. Phase 4 Controlled Draft Quotation Workflow (NEVER hijack availability/price questions or unresolved new items!)
         bare_yes = _is_bare_affirmative(message)
         if state.commercial_stage == "post_quotation" and state.created_quotation_id and bare_yes:
             dec = self._handle_quotation_workflow(
@@ -3118,7 +3333,9 @@ class CoreEngine:
             is_explicit_workshop_service
             and not state.quotation_cart
             and not state.pending_quotation_confirmation
-        )
+        ) or (not precedence.allow_quotation_collect)
+        if guarded_out.intent == "quotation_request" and not precedence.allow_quotation_collect:
+            guarded_out.intent = "direct_product"
         has_new_cust = (not is_unrelated_product_or_info) and _has_new_customer_info(
             guarded_out.customer_info, state.customer_info
         )
@@ -3131,7 +3348,11 @@ class CoreEngine:
                 or (state.last_resolved_product is not None and state.last_confirmed_qty is not None)
             )
         )
-        if (guarded_out.intent == "quotation_request" and not is_unrelated_product_or_info) or has_new_cust or affirming_quote:
+        if (
+            (guarded_out.intent == "quotation_request" and not is_unrelated_product_or_info)
+            or has_new_cust
+            or affirming_quote
+        ):
             dec = self._handle_quotation_workflow(
                 message, guarded_out, state, secondary_answers, dry_run_erp_writes=dry_run_erp_writes
             )
@@ -3159,6 +3380,16 @@ class CoreEngine:
             )
             if ws_dec is not None:
                 return ws_dec, [], None, 0.0
+            # Simple single-topic explicit workshop service (e.g., "في سن بنط حضرتك" misclassified as chitchat)
+            # -> route cleanly to company fast-path instead of falling through to chitchat_greeting_fast_path!
+            if is_explicit_workshop_service:
+                synth_out = guarded_out.model_copy(deep=True)
+                synth_out.intent = "company_info"
+                if not synth_out.company_topic:
+                    synth_out.company_topic = ws_service_topics[0]
+                fp_ws = _build_company_fast_path(synth_out, state.commercial_stage)
+                if fp_ws is not None:
+                    return fp_ws, [], None, 0.0
 
         if guarded_out.intent == "company_info" and not (
             is_q_or_obj and not guarded_out.company_topic and not guarded_out.payment_number_requested
@@ -3311,8 +3542,8 @@ class CoreEngine:
             # Auto-exit confused mode into recommendation_incomplete asking ONLY still-missing dimensions!
             guarded_out.intent = "recommendation_incomplete"
 
-        # 7. Chitchat (Fast-Path)
-        if guarded_out.intent == "chitchat":
+        # 7. Chitchat (Fast-Path — gated by Unified Fast-Path Precedence Guard)
+        if guarded_out.intent == "chitchat" and precedence.allow_chitchat_greeting:
             return (
                 DialogDecision(
                     action="fast_path_reply",
@@ -3327,8 +3558,12 @@ class CoreEngine:
 
         # Precedence #3: Pure evaluative/quality Q&A OR product_followup with displayed_products & NO spec/qty/price/image change
         # -> Answer concisely in 1-2 sentences; NEVER hijack to browse_escape or re-list the full table!
+        # (Explicit comparison questions on displayed products are handled by displayed_reference_qa_writer in Section 8.)
         is_pure_eval_qa = _is_pure_evaluative_quality_question(message, guarded_out)
-        if is_pure_eval_qa or (state.displayed_products and guarded_out.intent == "product_followup"):
+        if (
+            not (state.displayed_products and precedence.is_comparison_question)
+            and (is_pure_eval_qa or (state.displayed_products and guarded_out.intent == "product_followup"))
+        ):
             has_explicit_spec_change = any(
                 any(
                     it.field_sources.get(f) == "explicit" and getattr(it, f, None) is not None
@@ -3408,11 +3643,15 @@ class CoreEngine:
             guarded_out.intent == "product_followup"
             or guarded_out.referenced_displayed_positions
             or guarded_out.referenced_attributes
+            or precedence.is_comparison_question
         ):
             matched_disp, is_ambig_qty = resolve_displayed_references(
                 guarded_out, state.displayed_products
             )
-            if is_ambig_qty:
+            if precedence.is_comparison_question and not matched_disp:
+                matched_disp = list(state.displayed_products[:4])
+                is_ambig_qty = False
+            if is_ambig_qty and precedence.allow_displayed_ref_fast_path:
                 return (
                     DialogDecision(
                         action="ask_which_product",
@@ -3428,10 +3667,19 @@ class CoreEngine:
                     0.0,
                 )
             if matched_disp:
-                # Do NOT hijack natural questions/objections (e.g., "ليه اول واحدة غالية كدا",
-                # "البنط الصلب اللي انا اخترتها دي كويسة للشغل") into rigid price/selection Fast-Path!
-                if _is_followup_question_or_objection(message) and not (
-                    guarded_out.quantity is not None or guarded_out.wants_images
+                # Do NOT hijack comparison/difference questions ("ايه الفرق بينهم") or natural objections
+                # ("ليه اول واحدة غالية كدا") into rigid price/selection Fast-Path — even if Reader carried
+                # over context quantity from an earlier turn!
+                has_explicit_qty_in_msg = bool(
+                    guarded_out.quantity is not None
+                    and any(
+                        it.field_sources.get("quantity") == "explicit"
+                        for it in guarded_out.items
+                    )
+                )
+                if precedence.is_comparison_question or (
+                    _is_followup_question_or_objection(message)
+                    and not (has_explicit_qty_in_msg or guarded_out.wants_images)
                 ):
                     v_prices_qa = [
                         p.price_egp
@@ -3441,6 +3689,11 @@ class CoreEngine:
                     v_skus_qa = [p.sku for p in state.displayed_products]
                     r_stocks_qa = [p.available_qty for p in matched_disp]
                     state.last_resolved_product = matched_disp[0]
+                    qa_instruction = (
+                        "اشرح الفرق الفعلي والحقيقي بين النسخ المعروضة بناءً على البيانات (الخامة/السبيكة/المصدر مستوردة ولا تصنيع الرواد/المقاسات/السعر) بوضوح في جملتين بدون تكرار سرد القائمة بنفس الشكل، واختم بسؤال واحد قصير عن أنهي نسخة يختارها."
+                        if precedence.is_comparison_question
+                        else "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير."
+                    )
                     return (
                         DialogDecision(
                             action="product_followup_qa",
@@ -3451,28 +3704,12 @@ class CoreEngine:
                             active_skill="sales_and_objections",
                             followup_context={
                                 "do_not_relist_table": True,
-                                "answer_concisely_ar": "أجب على سؤال أو ملاحظة العميل بخصوص البنطة دي بشكل طبيعي في جملة أو جملتين من غير إعادة سرد القائمة، واختم بسؤال واحد قصير.",
-                                "resolved_summary": [
-                                    {
-                                        "family": p.family_name_ar,
-                                        "material": p.material_code,
-                                        "specs": p.specs,
-                                        "price_egp": p.price_egp,
-                                    }
-                                    for p in matched_disp[:3]
-                                ],
-                                "all_displayed_summary": [
-                                    {
-                                        "position": p.position,
-                                        "family": p.family_name_ar,
-                                        "material": p.material_code,
-                                        "ced_mm": p.specs.get("ced_mm"),
-                                        "cel_mm": p.specs.get("cel_mm"),
-                                        "shank_d_mm": p.specs.get("shank_d_mm"),
-                                        "price_egp": p.price_egp,
-                                    }
-                                    for p in state.displayed_products[:4]
-                                ],
+                                "is_comparison_question": precedence.is_comparison_question,
+                                "answer_concisely_ar": qa_instruction,
+                                "resolved_summary": _enrich_displayed_summary_for_qa(matched_disp[:4]),
+                                "all_displayed_summary": _enrich_displayed_summary_for_qa(
+                                    state.displayed_products[:4]
+                                ),
                             },
                             verified_prices=v_prices_qa,
                             verified_skus=v_skus_qa,
@@ -3485,70 +3722,72 @@ class CoreEngine:
                     )
 
                 # Fast-Path direct price/image + Python line-total calculation!
-                lines: List[str] = []
-                images: List[ImageAttachment] = []
-                v_prices: List[float] = []
-                v_skus: List[str] = []
-                r_stocks: List[float] = []
-                for p in matched_disp[:3]:
-                    ced_s = _fmt_num(p.specs.get("ced_mm"))
-                    cel_s = _fmt_num(p.specs.get("cel_mm"))
-                    sh_s = _fmt_num(p.specs.get("shank_d_mm"))
-                    desc = f"{p.family_name_ar}"
-                    if ced_s:
-                        desc += f" {ced_s} مم"
-                    if sh_s:
-                        desc += f"، كعب {sh_s}"
-                    if cel_s:
-                        desc += f"، سلاح {cel_s}"
-                    if p.price_egp is not None:
-                        v_prices.append(p.price_egp)
-                    if guarded_out.quantity and p.price_egp is not None and len(matched_disp) == 1:
-                        line_total = round(guarded_out.quantity * p.price_egp, 2)
-                        v_prices.append(line_total)
-                        price_str = f"{guarded_out.quantity} × {_fmt_num(p.price_egp)} = {_fmt_num(line_total)} ج.م"
-                    else:
-                        price_str = f"{_fmt_num(p.price_egp)} ج.م" if p.price_egp is not None else "السعر مع عرض السعر"
-                    lines.append(f"- {desc}: {price_str}")
-                    v_skus.append(p.sku)
-                    r_stocks.append(p.available_qty)
-                    if guarded_out.wants_images or any(w in _norm_ar_profile(message) for w in ("صوره الرسم", "الرسم", "صورها", "صورتها", "صوره")):
-                        prof_rec = load_profile_index_by_sku().get(p.sku.upper())
-                        d_path = p.drawing_path or (prof_rec.get("drawing_path") if prof_rec else None)
-                        e_url = p.image_url or (prof_rec.get("erp_image_url") if prof_rec else None)
-                        if d_path or e_url:
-                            images.extend(_build_dual_profile_images(p.sku, desc, e_url, d_path))
+                # Gated by Unified Fast-Path Precedence Guard (MUST NOT fire if turn adds new item/family!)
+                if precedence.allow_displayed_ref_fast_path:
+                    lines: List[str] = []
+                    images: List[ImageAttachment] = []
+                    v_prices: List[float] = []
+                    v_skus: List[str] = []
+                    r_stocks: List[float] = []
+                    for p in matched_disp[:3]:
+                        ced_s = _fmt_num(p.specs.get("ced_mm"))
+                        cel_s = _fmt_num(p.specs.get("cel_mm"))
+                        sh_s = _fmt_num(p.specs.get("shank_d_mm"))
+                        desc = f"{p.family_name_ar}"
+                        if ced_s:
+                            desc += f" {ced_s} مم"
+                        if sh_s:
+                            desc += f"، كعب {sh_s}"
+                        if cel_s:
+                            desc += f"، سلاح {cel_s}"
+                        if p.price_egp is not None:
+                            v_prices.append(p.price_egp)
+                        if guarded_out.quantity and p.price_egp is not None and len(matched_disp) == 1:
+                            line_total = round(guarded_out.quantity * p.price_egp, 2)
+                            v_prices.append(line_total)
+                            price_str = f"{guarded_out.quantity} × {_fmt_num(p.price_egp)} = {_fmt_num(line_total)} ج.م"
+                        else:
+                            price_str = f"{_fmt_num(p.price_egp)} ج.م" if p.price_egp is not None else "السعر مع عرض السعر"
+                        lines.append(f"- {desc}: {price_str}")
+                        v_skus.append(p.sku)
+                        r_stocks.append(p.available_qty)
+                        if guarded_out.wants_images or any(w in _norm_ar_profile(message) for w in ("صوره الرسم", "الرسم", "صورها", "صورتها", "صوره")):
+                            prof_rec = load_profile_index_by_sku().get(p.sku.upper())
+                            d_path = p.drawing_path or (prof_rec.get("drawing_path") if prof_rec else None)
+                            e_url = p.image_url or (prof_rec.get("erp_image_url") if prof_rec else None)
+                            if d_path or e_url:
+                                images.extend(_build_dual_profile_images(p.sku, desc, e_url, d_path))
 
-                state.last_resolved_product = matched_disp[0]
-                if guarded_out.quantity:
-                    state.last_confirmed_qty = guarded_out.quantity
+                    state.last_resolved_product = matched_disp[0]
+                    if guarded_out.quantity:
+                        state.last_confirmed_qty = guarded_out.quantity
 
-                closing = "محتاج كام بنطة منها؟"
-                if guarded_out.quantity:
-                    if 0 < matched_disp[0].available_qty < guarded_out.quantity:
-                        closing = f"المتاح حالياً في المخزن {_fmt_num(matched_disp[0].available_qty)} قطعة بس، تحب أجهزلك بيهم؟"
-                    else:
-                        closing = f"تحب أجهزلك عرض سعر بالـ {guarded_out.quantity} قطع؟"
+                    closing = "محتاج كام بنطة منها؟"
+                    if guarded_out.quantity:
+                        if 0 < matched_disp[0].available_qty < guarded_out.quantity:
+                            closing = f"المتاح حالياً في المخزن {_fmt_num(matched_disp[0].available_qty)} قطعة بس، تحب أجهزلك بيهم؟"
+                        else:
+                            closing = f"تحب أجهزلك عرض سعر بالـ {guarded_out.quantity} قطع؟"
 
-                extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
-                return (
-                    DialogDecision(
-                        action="fast_path_reply",
-                        dialog_rule_fired="displayed_reference_resolved_fast_path",
-                        fast_path=True,
-                        fast_path_bubbles=["\n".join(lines) + f"{extra}\n\n{closing}"],
-                        fast_path_images=images,
-                        resolved_products=matched_disp,
-                        verified_prices=v_prices,
-                        verified_skus=v_skus,
-                        recommended_stocks=r_stocks,
-                        images_to_attach=images,
-                        secondary_answers_ar=secondary_answers,
-                    ),
-                    [],
-                    None,
-                    0.0,
-                )
+                    extra = ("\n" + " ".join(secondary_answers)) if secondary_answers else ""
+                    return (
+                        DialogDecision(
+                            action="fast_path_reply",
+                            dialog_rule_fired="displayed_reference_resolved_fast_path",
+                            fast_path=True,
+                            fast_path_bubbles=["\n".join(lines) + f"{extra}\n\n{closing}"],
+                            fast_path_images=images,
+                            resolved_products=matched_disp,
+                            verified_prices=v_prices,
+                            verified_skus=v_skus,
+                            recommended_stocks=r_stocks,
+                            images_to_attach=images,
+                            secondary_answers_ar=secondary_answers,
+                        ),
+                        [],
+                        None,
+                        0.0,
+                    )
 
         # 9. Ambiguous numbers check (e.g., "بول نوز كعب ٣ طول ٦،١٢")
         if guarded_out.ambiguous_numbers:
@@ -3640,7 +3879,7 @@ class CoreEngine:
                 is_browse_phrase = any(p in norm_msg for p in BROWSE_ESCAPE_PHRASES)
                 is_repeat_ask = bool(state.last_asked_missing_sig and state.last_asked_missing_sig == missing_sig)
 
-                if has_family_or_wp and (is_browse_phrase or is_repeat_ask):
+                if precedence.allow_browse_escape and has_family_or_wp and (is_browse_phrase or is_repeat_ask):
                     browse_spec = RequestedItemSpec(
                         family_code=already_confirmed.get("family_code"),
                         tool_material=already_confirmed.get("tool_material"),
